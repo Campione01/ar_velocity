@@ -49,7 +49,7 @@ public class ArVelocityMixinPlugin implements IMixinConfigPlugin {
     private static final String AR_MOD_ID = "acceleratedrendering";
 
     /** The versions of Accelerated Rendering, as its mods.toml states them, that this build has been verified with. */
-    public static final List<String> VERIFIED_AR_VERSIONS = List.of("1.0.14-1.21.1-alpha", "1.0.16-1.21.1-alpha");
+    public static final List<String> VERIFIED_AR_VERSIONS = List.of("1.0.14-1.21.1-alpha", "1.0.16-1.21.1-alpha", "1.0.17-1.21.1-alpha");
 
     public static final String ANY_AR_VERSION_PROPERTY = "arvelocity.anyArVersion";
 
@@ -75,7 +75,7 @@ public class ArVelocityMixinPlugin implements IMixinConfigPlugin {
                 LOGGER.error("ar_velocity: inert, no motion vectors: the installed Accelerated Rendering is {}, and this build of ar_velocity is verified "
                         + "only with {}. Accelerated Rendering is left unchanged; only the binding of at_velocity to its attribute location stays. "
                         + "Start with -D{}=true to let the check of the classes this build uses decide instead", installed,
-                        String.join(" and ", VERIFIED_AR_VERSIONS), ANY_AR_VERSION_PROPERTY);
+                        listed(VERIFIED_AR_VERSIONS), ANY_AR_VERSION_PROPERTY);
                 return;
             }
             LOGGER.warn("ar_velocity: the installed Accelerated Rendering is {}, not one this build is verified with ({}); -D{}=true lifts that check, "
@@ -89,6 +89,12 @@ public class ArVelocityMixinPlugin implements IMixinConfigPlugin {
         } else {
             LOGGER.info("ar_velocity: applying mixins (Accelerated Rendering and Iris are present)");
         }
+    }
+
+    /** "a", "a and b", "a, b and c". */
+    private static String listed(List<String> items) {
+        int last = items.size() - 1;
+        return last <= 0 ? String.join("", items) : String.join(", ", items.subList(0, last)) + " and " + items.get(last);
     }
 
     private static boolean isLoaded(String modId) {

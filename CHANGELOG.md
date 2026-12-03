@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6
+
+- Verified with Accelerated Rendering 1.0.17 (`1.0.17-1.21.1-alpha`) as well as 1.0.14 and 1.0.16. How motion vectors are computed has not changed: 1.0.17 differs from 1.0.16 only in freeing one more buffer when the game closes, and every class of Accelerated Rendering this mod uses is the same in both.
+- The error logged next to a build of Accelerated Rendering this version is not verified with lists the verified builds as one sentence ("1.0.14-1.21.1-alpha, 1.0.16-1.21.1-alpha and 1.0.17-1.21.1-alpha").
+
 ## 0.1.5
 
 - Works with Accelerated Rendering 1.0.16 (`1.0.16-1.21.1-alpha`) as well as 1.0.14. How motion vectors are computed has not changed.
