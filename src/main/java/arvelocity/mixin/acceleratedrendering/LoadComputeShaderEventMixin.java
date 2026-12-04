@@ -44,7 +44,7 @@ public abstract class LoadComputeShaderEventMixin {
     @Unique
     private boolean arvelocity$added;
 
-    @Inject(method = "build", at = @At("HEAD"))
+    @Inject(method = "build()Ljava/util/Map;", at = @At("HEAD"))
     private void arvelocity$addVelocityPrograms(CallbackInfoReturnable<?> cir) {
         // The programs write the velocity buffer; without the sidecar nothing would bind one for them.
         if (this.arvelocity$added || !VelocitySidecar.supported()) {

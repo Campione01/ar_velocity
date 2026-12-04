@@ -19,13 +19,15 @@
 
 package arvelocity.mixin.acceleratedrendering;
 
+import arvelocity.WrappedRenderer;
 import com.github.argon4w.acceleratedrendering.core.buffers.accelerated.renderers.DecoratedRenderer;
 import com.github.argon4w.acceleratedrendering.core.buffers.accelerated.renderers.IAcceleratedRenderer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
 
 @Mixin(value = DecoratedRenderer.class, remap = false)
-public interface DecoratedRendererAccessor {
+public interface DecoratedRendererAccessor extends WrappedRenderer {
+    @Override
     @Accessor("renderer")
     IAcceleratedRenderer<?> arvelocity$renderer();
 }

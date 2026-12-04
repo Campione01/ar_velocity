@@ -19,9 +19,6 @@
 
 package arvelocity;
 
-import arvelocity.mixin.acceleratedrendering.DecoratedRendererAccessor;
-import arvelocity.mixin.acceleratedrendering.ItemLayerColorsAccessor;
-import arvelocity.mixin.acceleratedrendering.SheetedDecalTextureRendererAccessor;
 import com.github.argon4w.acceleratedrendering.features.entities.AcceleratedEntityShadowRenderer;
 import com.github.argon4w.acceleratedrendering.features.items.contexts.AcceleratedModelRenderContext;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
@@ -120,6 +117,7 @@ public final class VelocityContext {
     private static float cameraDz;
 
     private static boolean failed;
+    private static boolean noStacks;
     private static boolean toldCycles;
     private static boolean warnedLate;
 
@@ -382,10 +380,8 @@ public final class VelocityContext {
     private static Object innermost(Object candidate) {
         Object inner = candidate;
         for (int depth = 0; depth < 16; depth++) {
-            if (inner instanceof DecoratedRendererAccessor decorated) {
-                inner = decorated.arvelocity$renderer();
-            } else if (inner instanceof SheetedDecalTextureRendererAccessor decal) {
-                inner = decal.arvelocity$renderer();
+            if (inner instanceof WrappedRenderer wrapped) {
+                inner = wrapped.arvelocity$renderer();
             } else {
                 break;
             }
@@ -404,8 +400,16 @@ public final class VelocityContext {
     // sends the stack again, also an equal one (a count the client has changed itself already, a whole
     // inventory): there the stack says nothing, and the draw names none.
     private static Object thingOf(Object context) {
-        if (owner instanceof BlockEntity && context instanceof AcceleratedModelRenderContext model && model.layerColors() instanceof ItemLayerColorsAccessor colors) {
-            return colors.arvelocity$itemStack();
+        if (!(owner instanceof BlockEntity) || noStacks) {
+            return null;
+        }
+        try {
+            if (context instanceof AcceleratedModelRenderContext model && model.layerColors() instanceof StackColors colors) {
+                return colors.arvelocity$itemStack();
+            }
+        } catch (LinkageError e) {
+            // The branch item-stacks has backed off because Accelerated Rendering lacks what it reads here.
+            noStacks = true;
         }
         return null;
     }

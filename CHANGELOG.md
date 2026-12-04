@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.7
+
+- The check of the Accelerated Rendering version is gone. At startup the mod checks instead every place it hooks into in Iris, Accelerated Rendering and the game (the classes, methods and fields it uses and the instructions its mixins attach to) and, by their SHA-256, the two shader sources of Accelerated Rendering its own compute shaders are made from. The list is in the jar, `META-INF/hooks/ar_velocity.json`.
+- The mod is applied in parts: the binding of `at_velocity`, the motion vectors, entities, block entities, wrapped renderers and item stacks. A part whose hooks are all there is applied whole. A part with a missing hook stays off, with the parts that need it, and the rest works. One warning per missing hook, `[ar_velocity] hook unavailable: <part> -> <hook> (<what is missing>)`, replaces the error of 0.1.5 and 0.1.6, and one information line, `ar_velocity: hook check: ...`, names the parts applied. The game starts in every case.
+- If the check itself cannot be made, only the binding of `at_velocity` is applied and one warning says so; 0.1.6 applied everything in that case.
+- `-Darvelocity.anyArVersion=true` is no longer read. `-Darvelocity.disable=true` stays.
+- With Accelerated Rendering 1.0.14, 1.0.16 and 1.0.17 every hook is there and the mod works as 0.1.6 does: how motion vectors are computed has not changed.
+
 ## 0.1.6
 
 - Verified with Accelerated Rendering 1.0.17 (`1.0.17-1.21.1-alpha`) as well as 1.0.14 and 1.0.16. How motion vectors are computed has not changed: 1.0.17 differs from 1.0.16 only in freeing one more buffer when the game closes, and every class of Accelerated Rendering this mod uses is the same in both.

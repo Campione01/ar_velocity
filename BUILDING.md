@@ -17,13 +17,13 @@ Only the Windows x64 natives are taken from the manifest, and the script has onl
 
 1. Copy `build.example.json` to `build.local.json` and enter your paths. A path is absolute or relative to this folder; forward slashes work on Windows. The entry `_about` only explains the others and may stay or go. `build.local.json` is ignored by git.
 2. Run `python build.py` (or `python build.py --quiet`).
-3. The mod is `out/ar_velocity-0.1.6.jar`.
+3. The mod is `out/ar_velocity-0.1.7.jar`. The list of the places it hooks into is in it as `META-INF/hooks/ar_velocity.json`, and in readable form in `out/HOOKS.md`; both are written from the hook table of the compiled classes.
 
 The script reads its inputs and writes only into `out/` and `work/` of this folder. Keep the repository in a folder whose path has ASCII characters only: javac is handed the list of sources in a file, which it reads in the platform code page.
 
 ## Reproducing The Released Jar
 
-`ar_velocity-0.1.6.jar` (75,650 bytes, SHA-256 `51a3535168b4b4b0c7f5509e8cbd57f4b6f0987d0868b4f8c3ada997e174d703`) was built from these sources with javac 21.0.11 against NeoForge 21.1.227, Accelerated Rendering 1.0.14-1.21.1-alpha and a snapshot build of Iris 1.8.13. With the same inputs `build.py` produces the same 41 files byte for byte, the manifest included; the jar file itself differs, because every entry carries the time it was written.
+`ar_velocity-0.1.7.jar` (89,512 bytes, SHA-256 `1727a55da9e37cf5d4316e2a4ce31f96aea2b6e63abf60412d80286fe6df4e7d`) was built from these sources with javac 21.0.11 against NeoForge 21.1.227, Accelerated Rendering 1.0.14-1.21.1-alpha and a snapshot build of Iris 1.8.13. With the same inputs `build.py` produces the same 48 files byte for byte, the manifest and the hooks list included; the jar file itself differs, because every entry carries the time it was written.
 
 ## Shaders
 

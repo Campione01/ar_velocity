@@ -19,13 +19,15 @@
 
 package arvelocity.mixin.acceleratedrendering;
 
+import arvelocity.WrappedRenderer;
 import com.github.argon4w.acceleratedrendering.core.buffers.accelerated.renderers.IAcceleratedRenderer;
 import com.github.argon4w.acceleratedrendering.core.buffers.accelerated.renderers.SheetedDecalTextureRenderer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
 
 @Mixin(value = SheetedDecalTextureRenderer.class, remap = false)
-public interface SheetedDecalTextureRendererAccessor {
+public interface SheetedDecalTextureRendererAccessor extends WrappedRenderer {
+    @Override
     @Accessor("renderer")
     IAcceleratedRenderer<?> arvelocity$renderer();
 }

@@ -130,7 +130,7 @@ public abstract class RingBuffersVelocityMixin implements VelocityRing {
     }
 
     // The end of a cycle: the builders are gone, the next ones ask again.
-    @Inject(method = "reset", at = @At("TAIL"))
+    @Inject(method = "reset()V", at = @At("TAIL"))
     private void arvelocity$endCycle(CallbackInfo ci) {
         this.arvelocity$serial = (this.arvelocity$serial + 1) & Integer.MAX_VALUE;
         this.arvelocity$sealed = false;
@@ -140,7 +140,7 @@ public abstract class RingBuffersVelocityMixin implements VelocityRing {
 
     // Called once per cycle, right after prepare() has given the shared vertex buffer its size for the cycle
     // and before the first compute dispatch that writes into it.
-    @Inject(method = "bindTransformBuffers", at = @At("TAIL"))
+    @Inject(method = "bindTransformBuffers()V", at = @At("TAIL"))
     private void arvelocity$bindVelocities(CallbackInfo ci) {
         this.arvelocity$sealed = true;
         boolean writes = false;
@@ -185,7 +185,7 @@ public abstract class RingBuffersVelocityMixin implements VelocityRing {
 
     // The vertex array is bound here for the draws that follow; the base vertex of every draw is an index
     // into the shared vertex buffer, and with it into the velocity buffer.
-    @Inject(method = "bindDrawBuffers", at = @At("TAIL"))
+    @Inject(method = "bindDrawBuffers()V", at = @At("TAIL"))
     private void arvelocity$attachVelocities(CallbackInfo ci) {
         MutableBuffer velocities = this.arvelocity$velocities;
         if (velocities == null) {
@@ -211,7 +211,7 @@ public abstract class RingBuffersVelocityMixin implements VelocityRing {
         }
     }
 
-    @Inject(method = "delete", at = @At("TAIL"))
+    @Inject(method = "delete()V", at = @At("TAIL"))
     private void arvelocity$deleteVelocities(CallbackInfo ci) {
         if (this.arvelocity$velocities != null) {
             this.arvelocity$velocities.delete();

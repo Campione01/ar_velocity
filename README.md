@@ -15,7 +15,7 @@ AR Velocity computes the motion vector where the vertex is transformed, in the s
 ## Supported Environment
 
 - Minecraft 1.21.1, NeoForge 21.1.x, Java 21. Client only.
-- Accelerated Rendering 1.0.14, 1.0.16 or 1.0.17 (the builds `1.0.14-1.21.1-alpha`, `1.0.16-1.21.1-alpha` and `1.0.17-1.21.1-alpha`). With any other build the game starts and the mod stays inert; see Settings.
+- Accelerated Rendering 1.0.14 or newer for Minecraft 1.21.1. Verified with the builds `1.0.14-1.21.1-alpha`, `1.0.16-1.21.1-alpha` and `1.0.17-1.21.1-alpha`. With any build the mod checks at startup that the places it hooks into are there; see Startup Check.
 - Iris 1.8.x for NeoForge.
 - Super Resolution 0.9.2 with `enable_iris_extension = true` in the root of its config.
 - A shader pack that reads `at_velocity` behind the macros `SR_IRIS_EXT_ENABLED` / `SR_IRIS_EXT_VELOCITY`.
@@ -24,13 +24,13 @@ AR Velocity computes the motion vector where the vertex is transformed, in the s
 ## Installation
 
 1. Install the mods listed above and set `enable_iris_extension = true` in the config of Super Resolution.
-2. Place `ar_velocity-0.1.6.jar` in the client's `mods` directory. SHA-256 of the released jar: `51a3535168b4b4b0c7f5509e8cbd57f4b6f0987d0868b4f8c3ada997e174d703`.
+2. Place `ar_velocity-0.1.7.jar` in the client's `mods` directory. SHA-256 of the released jar: `1727a55da9e37cf5d4316e2a4ce31f96aea2b6e63abf60412d80286fe6df4e7d`.
 3. Start the game and select a shader pack that reads `at_velocity`.
 
 The log then holds, among others, these lines:
 
 ```text
-ar_velocity: applying mixins (Accelerated Rendering and Iris are present)
+ar_velocity: hook check: all 50 hooks present; branches applied: attribute, velocity, entity-owner, block-entity-owner, decorated-renderers, item-stacks
 ar_velocity: active; at_velocity is vertex attribute 9, fed from a per-vertex buffer (shader storage binding 6) ...
 ar_velocity: the level render the game itself makes in a frame (GameRenderer.render -> renderLevel -> LevelRenderer.renderLevel) is the one whose draws get motion vectors, while a shader pack program reads them; two frames are compared by the timer of the game, and a pause is one second of real time
 ar_velocity: a program that reads at_velocity from attribute 9 is in use (first: ...)
@@ -41,16 +41,42 @@ The third line comes once, when a world is first entered. `ar_velocity: no progr
 
 The following lines are logged once each, when something is not as usual:
 
-- An error that contains `no motion vectors` (it begins with `ar_velocity: inert`, `ar_velocity: inactive` or `ar_velocity: no motion vectors from now on`) says what the mod did not find in the installed Iris or Accelerated Rendering as this build expects it, or that the installed Accelerated Rendering is not a build this version is verified with. The mod then writes no motion vectors.
+- A warning `[ar_velocity] hook unavailable: <part> -> <hook> (<what is missing>)` names a place in Iris, Accelerated Rendering or the game that the mod hooks into and that is not there as this build expects it. The part that needs it stays off, with the parts that need that part, and the information line of the hook check names them; see Startup Check.
+- An error that contains `no motion vectors` (it begins with `ar_velocity: inactive` or `ar_velocity: no motion vectors from now on`) says what the mod did not find in the installed Iris or Accelerated Rendering while the game runs. The mod then writes no motion vectors.
 - The warnings `ar_velocity: the level is drawn more than once in a frame ...` and `ar_velocity: a frame of the game had a level render, but none made by the game's own call ...` say that the level is drawn a second time in a frame, or not by the game's own call; see Known Limitations.
 - The information line `ar_velocity: a renderer (..., for ...) draws in more than one compute cycle of a frame` and the warning that a later draw `turned out to be that draw` are explained under Known Limitations as well.
 
 ## Settings
 
-There is no config file. Two JVM arguments exist:
+There is no config file. One JVM argument exists:
 
 - `-Darvelocity.disable=true` switches the mod off: no mixin is applied and nothing else of the mod runs.
-- `-Darvelocity.anyArVersion=true` lets the mod work with a build of Accelerated Rendering it is not verified with. Without it the mod stays inert on such a build and logs one error that names the installed version. With it, only the check of the members the mod uses decides; that check does not prove that the build draws the same way, so look at the picture before relying on it.
+
+`-Darvelocity.anyArVersion=true`, which 0.1.5 and 0.1.6 read, is no longer read: the startup check covers every build of Accelerated Rendering.
+
+## Startup Check
+
+Before any of its mixins is applied, the mod reads the class files of Iris, Accelerated Rendering and the game, without loading them, and checks every place it hooks into: each class, method and field it uses, whether each of them can still be used the way the mod uses it (public, static or not), and the instruction each of its mixins attaches to. It also checks the two compute shaders of Accelerated Rendering that its own two are made from, by their SHA-256. The list of these hooks is in the jar as `META-INF/hooks/ar_velocity.json`; `build.py` writes the same list in readable form to `out/HOOKS.md`.
+
+The mod is made of parts, each applied whole or not at all:
+
+| Part | Needs | What it does | When it stays off |
+|---|---|---|---|
+| `attribute` | - | binds `at_velocity` to vertex attribute 9 | `at_velocity` is left to the shader linker, as without this mod |
+| `velocity` | `attribute` | computes the motion vectors and hands them to the shader pack | no motion vectors; programs read (0, 0, 0) |
+| `entity-owner` | `velocity` | tells which entity a draw is made for | entities get no motion vectors |
+| `block-entity-owner` | `velocity` | tells which block entity a draw is made for | block entities and the items on them get none |
+| `decorated-renderers` | `velocity` | finds the renderer inside one that Accelerated Rendering wraps around it for a single call (outlines, sprites, decals) | draws through such a wrapper get none |
+| `item-stacks` | `block-entity-owner` | tells the items on a block entity apart by their stack | those items are paired as the items an entity holds are, without their stack |
+
+When every hook is there, the log has the one information line `ar_velocity: hook check: all ... hooks present; ...` shown above, and nothing else about the check. When a hook is missing, its part and the parts that need it stay off, everything else is applied, and the log has one warning per missing hook and the information line names the parts left off, for example:
+
+```text
+[ar_velocity] hook unavailable: velocity -> com/github/argon4w/acceleratedrendering/core/buffers/accelerated/AcceleratedRingBuffers$Buffers#reserveSharing()J (LDC 112L)
+ar_velocity: hook check: 1 of 50 hooks unavailable; branches applied: attribute; backed off: velocity (hook unavailable), entity-owner (needs velocity), block-entity-owner (needs velocity), decorated-renderers (needs velocity), item-stacks (needs block-entity-owner)
+```
+
+The game starts as usual in every case. If the check itself cannot be made, the mod logs one warning, `ar_velocity: the hooks in Iris, Accelerated Rendering and the game could not be checked before use, so only the binding of at_velocity is applied: ...`, and applies only the part `attribute`: no motion vectors, and nothing of Iris and Accelerated Rendering is changed.
 
 ## How It Works
 
@@ -75,7 +101,7 @@ Measured on one machine, not a benchmark: under DLSS through Super Resolution 0.
 
 ## Known Limitations
 
-- The mod refers to internals of Accelerated Rendering and of Iris and is verified with three builds of Accelerated Rendering, 1.0.14, 1.0.16 and 1.0.17. With any other build it stays inert and logs one error, unless `-Darvelocity.anyArVersion=true` is given; the mod loader no longer refuses the version, as it did up to 0.1.4. If a member the mod uses is missing in the installed Iris or Accelerated Rendering, the mod stays inert and logs one error.
+- The mod refers to internals of Accelerated Rendering and of Iris. It is verified with three builds of Accelerated Rendering, 1.0.14, 1.0.16 and 1.0.17. With another build it applies the parts whose hooks the startup check finds (see Startup Check); the mod loader does not refuse the version, as it did up to 0.1.4. The check proves that the places the mod hooks into are there, not that the build draws the same way, so look at the picture after an update of Accelerated Rendering.
 - Only one view gets motion vectors: the level render the game itself makes in a frame. A second view drawn before, after or inside it (another camera, a portal, a mirror, a panorama) gets none and does not take them from the player's view. A mod that makes the game's own call twice in a frame makes two such renders, which nothing tells apart: the first is followed, and when that is the mod's view, the player's view gets no motion vectors; when the mod does so only in some frames, motion vectors can be false in the frames around each change. In a frame in which the game's own call is not made, the level render that starts first is followed, with one warning; the first such frame after frames with the game's own call gets no motion vectors, and neither does the first frame after each change between the two.
 - A draw that goes more than 8 blocks in one frame (a teleport) and every draw in a frame that begins more than one second of real time after the one before it, at any tick rate, get no motion vector for that frame.
 - A motion vector can be false for one frame in three cases:
@@ -102,10 +128,10 @@ AR Velocity is licensed under the [GNU General Public License, version 3](LICENS
 
 AR Velocity（`ar_velocity`）是一个仅客户端的 NeoForge 1.21.1 模组。它为 Accelerated Rendering 通过计算着色器绘制的实体、方块实体及其携带的物品提供逐顶点运动矢量属性 `at_velocity`，供 Iris 光影包读取，用来消除 DLSS、FSR、TAA 等时域超分辨率和抗锯齿下移动实体的拖影。
 
-- 需要：Minecraft 1.21.1、NeoForge 21.1.x、Accelerated Rendering 1.0.14、1.0.16 或 1.0.17（`1.0.14-1.21.1-alpha`、`1.0.16-1.21.1-alpha`、`1.0.17-1.21.1-alpha`）、Iris 1.8.x、Super Resolution 0.9.2（配置文件根部设置 `enable_iris_extension = true`），以及在宏 `SR_IRIS_EXT_ENABLED` / `SR_IRIS_EXT_VELOCITY` 下读取 `at_velocity` 的光影包。
-- 安装：把 `ar_velocity-0.1.6.jar` 放进客户端的 `mods` 文件夹。发布的 jar 文件的 SHA-256 为 `51a3535168b4b4b0c7f5509e8cbd57f4b6f0987d0868b4f8c3ada997e174d703`。
+- 需要：Minecraft 1.21.1、NeoForge 21.1.x、Accelerated Rendering 1.0.14 或更新版本（已验证 `1.0.14-1.21.1-alpha`、`1.0.16-1.21.1-alpha`、`1.0.17-1.21.1-alpha`）、Iris 1.8.x、Super Resolution 0.9.2（配置文件根部设置 `enable_iris_extension = true`），以及在宏 `SR_IRIS_EXT_ENABLED` / `SR_IRIS_EXT_VELOCITY` 下读取 `at_velocity` 的光影包。
+- 安装：把 `ar_velocity-0.1.7.jar` 放进客户端的 `mods` 文件夹。发布的 jar 文件的 SHA-256 为 `1727a55da9e37cf5d4316e2a4ce31f96aea2b6e63abf60412d80286fe6df4e7d`。
 - 关闭：加上 JVM 参数 `-Darvelocity.disable=true`。
-- 其他版本的 Accelerated Rendering：游戏可以正常启动，本模组自动停用（不写入运动矢量），并在日志中输出一条说明已安装版本的错误信息；0.1.4 及更早的版本会让游戏无法启动。加上 JVM 参数 `-Darvelocity.anyArVersion=true` 可以跳过版本检查，只由模组对所用类成员的检查来决定，使用前请先确认画面正常。
+- 启动检查：应用任何 mixin 之前，本模组会检查它在 Iris、Accelerated Rendering 和游戏中挂接的每一处（类、方法、字段、mixin 注入的指令，以及两个着色器源文件的 SHA-256；清单见 jar 中的 `META-INF/hooks/ar_velocity.json`）。全部存在时只输出一条信息；缺少某一处时，只有依赖它的部分停用，每缺一处输出一条警告 `[ar_velocity] hook unavailable: ...`，游戏照常启动。不再有版本检查，`-Darvelocity.anyArVersion=true` 已不再读取。更新 Accelerated Rendering 后请先确认画面正常。
 - 不修改任何顶点格式；光影包不读取该属性时，Accelerated Rendering 保持原样运行。
 - 许可证：GPL-3.0。运动矢量的算法改编自 Super Resolution 的 Iris velocity 扩展；两个计算着色器修改自 Accelerated Rendering（MIT 许可证）。
 - 这是非官方的社区模组，与上述项目无关，也未获得它们的认可；出现问题请不要向这些项目反馈。

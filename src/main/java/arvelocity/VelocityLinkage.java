@@ -20,55 +20,81 @@
 package arvelocity;
 
 import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.FieldNode;
+import org.objectweb.asm.tree.LdcInsnNode;
+import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Objects;
+import java.util.Map;
 import java.util.Set;
 
 /**
- * Every class, field and method of Iris and of Accelerated Rendering that the code of this mod refers to. Most
- * of them are internals, which a new version of either mod may change without notice; the Java VM would notice
- * that in the middle of a frame. This list is checked once, before any mixin is applied, against the class
- * files that are installed, without loading a class.
+ * The hook table: every place of Accelerated Rendering, Iris and the game this mod relies on, by branch. The
+ * mixins of a branch are applied only when every hook of the branch, and every branch it needs, is there; the
+ * attribute binding is a branch of its own. A hook is a class, a method the mixins inject into with the
+ * instructions they anchor on, the fields and methods the code and the mixins use, or the one resource of a host
+ * this mod derives a file from. Everything is read from class bytes and resource bytes; no class is loaded.
  *
- * verify.py compares the list with the references in the compiled classes of the mod, both ways.
+ * The manifest META-INF/hooks/ar_velocity.json is written from this table at build time; verify.py compares the
+ * table with the references compiled into the mod and with the mixin annotations, both ways.
  */
 public final class VelocityLinkage {
-    public enum Kind {
-        /** The class has to exist. */
-        TYPE,
-        FIELD,
-        STATIC_FIELD,
-        /** A static final field with this value: it was compiled into this mod as a number. */
-        CONSTANT,
-        /** A method of a class, found in it or in what it extends. */
-        METHOD,
-        STATIC_METHOD,
-        /** A method of an interface. */
-        INTERFACE_METHOD,
-        STATIC_INTERFACE_METHOD,
-        CONSTRUCTOR
+    public static final String ADDON = "ar_velocity";
+
+    public static final String AR = "acceleratedrendering";
+    public static final String IRIS = "iris";
+    public static final String MINECRAFT = "minecraft";
+
+    public static final String ATTRIBUTE = "attribute";
+    public static final String VELOCITY = "velocity";
+    public static final String ENTITY_OWNER = "entity-owner";
+    public static final String BLOCK_ENTITY_OWNER = "block-entity-owner";
+    public static final String DECORATED_RENDERERS = "decorated-renderers";
+    public static final String ITEM_STACKS = "item-stacks";
+
+    /** A branch: its mixins (as named in the mixin config) and the branch it cannot work without (or null). */
+    public record Branch(String name, String requires, List<String> mixins) {
     }
 
-    public record Member(Kind kind, String owner, String name, String descriptor, Object value) {
-        public String mod() {
-            return owner.startsWith(IRIS) ? "Iris" : "Accelerated Rendering";
-        }
-
+    /**
+     * An instruction a mixin or the code anchors on: INVOKE or FIELD (owner, name, descriptor), or LDC (the type of the
+     * constant as owner, I, J, F, D or java/lang/String, and its value as desc: owner J, desc 112 for the long 112).
+     */
+    public record Anchor(String type, String owner, String name, String desc) {
         @Override
         public String toString() {
-            String type = owner.replace('/', '.');
-            return switch (kind) {
-                case TYPE -> "class " + type;
-                case FIELD, STATIC_FIELD -> type + "." + name + " : " + descriptor;
-                case CONSTANT -> type + "." + name + " : " + descriptor + " = " + value;
-                default -> type + "." + name + descriptor;
-            };
+            return type.equals("LDC") ? "LDC " + desc + (owner.equals("J") ? "L" : "") : type + " " + owner + "#" + name + desc;
+        }
+    }
+
+    /**
+     * A field or method that has to be there with this descriptor (in the class or what it extends), with the modifiers
+     * in access: "public", "static", "final" have to be set, "!static" has to be clear (what the compiled call sites need).
+     */
+    public record Member(String kind, String owner, String name, String desc, List<String> access) {
+        @Override
+        public String toString() {
+            return kind + " " + owner + "#" + name + " " + desc;
+        }
+    }
+
+    /**
+     * A hook of kind mixin (a target class, and a method with its anchors when method is not empty), api (a class
+     * the code uses, with its members) or resource (owner = host modId, method = path in the host jar, desc = SHA-256).
+     */
+    public record Hook(String branch, String host, String kind, String owner, String method, String desc, List<Anchor> anchors, List<Member> members) {
+        public String where() {
+            return kind.equals("resource") ? owner + "#" + method : method.isEmpty() ? owner : owner + "#" + method + desc;
         }
     }
 
@@ -77,146 +103,360 @@ public final class VelocityLinkage {
         ClassNode get(String internalName) throws Exception;
     }
 
-    private static final String IRIS = "net/irisshaders/iris/";
-    private static final String AR = "com/github/argon4w/acceleratedrendering/";
+    /** Hands out a resource of an installed mod; null when there is none. */
+    public interface Resources {
+        byte[] get(String modId, String path) throws Exception;
+    }
 
-    private static final String HAND_RENDERER = IRIS + "pathways/HandRenderer";
-    private static final String CAPTURED_STATE = IRIS + "uniforms/CapturedRenderingState";
-    private static final String IRIS_API = IRIS + "api/v0/IrisApi";
-    private static final String BUILDER = AR + "core/buffers/accelerated/builders/AcceleratedBufferBuilder";
-    private static final String BUFFERS = AR + "core/buffers/accelerated/AcceleratedRingBuffers$Buffers";
-    private static final String MUTABLE_BUFFER = AR + "core/backends/buffers/MutableBuffer";
-    private static final String MAPPED_BUFFER = AR + "core/backends/buffers/MappedBuffer";
-    private static final String LAYOUT = AR + "core/buffers/memory/VertexLayout";
-    private static final String OVERRIDE = AR + "core/programs/overrides/ProgramOverride";
-    private static final String TRANSFORM_OVERRIDE = AR + "core/programs/overrides/ITransformOverride";
-    private static final String UPLOADING_OVERRIDE = AR + "core/programs/overrides/IUploadingOverride";
-    private static final String TRANSFORM_PROGRAM = AR + "core/programs/dispatchers/TransformProgramDispatcher$Default";
-    private static final String UPLOADING_PROGRAM = AR + "core/programs/dispatchers/meshes/MeshUploadingProgramDispatcher$Default";
-    private static final String BARRIER_FLAGS = AR + "core/backends/programs/BarrierFlags";
-    private static final String ITEM_CONTEXT = AR + "features/items/contexts/AcceleratedModelRenderContext";
+    /** What the check found: the WARN lines, the branches that may be applied and those that back off, with why. */
+    public record Result(List<String> warnings, Set<String> applied, Map<String, String> backedOff, int hooks, int unavailable) {
+        public String summary() {
+            StringBuilder line = new StringBuilder("ar_velocity: hook check: ");
+            line.append(unavailable == 0 ? "all " + hooks + " hooks present" : unavailable + " of " + hooks + " hooks unavailable");
+            line.append("; branches applied: ").append(applied.isEmpty() ? "none" : String.join(", ", applied));
+            if (!backedOff.isEmpty()) {
+                List<String> off = new ArrayList<>();
+                backedOff.forEach((branch, why) -> off.add(branch + " (" + why + ")"));
+                line.append("; backed off: ").append(String.join(", ", off));
+            }
+            return line.toString();
+        }
+    }
+
+    private static final String I = "net/irisshaders/iris/";
+    private static final String A = "com/github/argon4w/acceleratedrendering/";
+
+    private static final String HAND_RENDERER = I + "pathways/HandRenderer";
+    private static final String CAPTURED_STATE = I + "uniforms/CapturedRenderingState";
+    private static final String IRIS_API = I + "api/v0/IrisApi";
+    private static final String BUILDER = A + "core/buffers/accelerated/builders/AcceleratedBufferBuilder";
+    private static final String BUFFERS = A + "core/buffers/accelerated/AcceleratedRingBuffers$Buffers";
+    private static final String MUTABLE_BUFFER = A + "core/backends/buffers/MutableBuffer";
+    private static final String MAPPED_BUFFER = A + "core/backends/buffers/MappedBuffer";
+    private static final String LAYOUT = A + "core/buffers/memory/VertexLayout";
+    private static final String OVERRIDE = A + "core/programs/overrides/ProgramOverride";
+    private static final String TRANSFORM_OVERRIDE = A + "core/programs/overrides/ITransformOverride";
+    private static final String UPLOADING_OVERRIDE = A + "core/programs/overrides/IUploadingOverride";
+    private static final String TRANSFORM_PROGRAM = A + "core/programs/dispatchers/TransformProgramDispatcher$Default";
+    private static final String UPLOADING_PROGRAM = A + "core/programs/dispatchers/meshes/MeshUploadingProgramDispatcher$Default";
+    private static final String TRANSFORM_DISPATCHER = A + "core/programs/dispatchers/TransformProgramDispatcher";
+    private static final String UPLOADING_DISPATCHER = A + "core/programs/dispatchers/meshes/MeshUploadingProgramDispatcher";
+    private static final String BARRIER_FLAGS = A + "core/backends/programs/BarrierFlags";
+    private static final String ITEM_CONTEXT = A + "features/items/contexts/AcceleratedModelRenderContext";
+    private static final String RENDERER = A + "core/buffers/accelerated/renderers/IAcceleratedRenderer";
+    private static final String STAGING_BUFFER = A + "core/buffers/accelerated/pools/StagingBufferPool$StagingBuffer";
     private static final String KEY_AND_SIZE = "(Lnet/minecraft/resources/ResourceLocation;J)V";
     private static final String ELEMENT = "Lcom/mojang/blaze3d/vertex/VertexFormatElement;";
+    private static final String DELTA_TRACKER = "Lnet/minecraft/client/DeltaTracker;";
+    private static final String LEVEL_RENDER = "(" + DELTA_TRACKER + "ZLnet/minecraft/client/Camera;Lnet/minecraft/client/renderer/GameRenderer;"
+            + "Lnet/minecraft/client/renderer/LightTexture;Lorg/joml/Matrix4f;Lorg/joml/Matrix4f;)V";
 
-    private static final List<Member> MEMBERS = List.of(
-            // VelocityContext: what Iris is drawing at the moment, and its model view matrix
-            new Member(Kind.STATIC_FIELD, IRIS + "vertices/ImmediateState", "isRenderingLevel", "Z", null),
-            new Member(Kind.STATIC_METHOD, IRIS + "shadows/ShadowRenderingState", "areShadowsCurrentlyBeingRendered", "()Z", null),
-            new Member(Kind.STATIC_FIELD, HAND_RENDERER, "INSTANCE", "L" + HAND_RENDERER + ";", null),
-            new Member(Kind.METHOD, HAND_RENDERER, "isActive", "()Z", null),
-            new Member(Kind.STATIC_INTERFACE_METHOD, IRIS_API, "getInstance", "()L" + IRIS_API + ";", null),
-            new Member(Kind.INTERFACE_METHOD, IRIS_API, "isShaderPackInUse", "()Z", null),
-            new Member(Kind.STATIC_FIELD, CAPTURED_STATE, "INSTANCE", "L" + CAPTURED_STATE + ";", null),
-            new Member(Kind.METHOD, CAPTURED_STATE, "getGbufferModelView", "()Lorg/joml/Matrix4fc;", null),
-            new Member(Kind.TYPE, AR + "features/entities/AcceleratedEntityShadowRenderer", null, null, null),
-            // and which stack an item model is drawn for
-            new Member(Kind.TYPE, ITEM_CONTEXT, null, null, null),
-            new Member(Kind.METHOD, ITEM_CONTEXT, "layerColors", "()L" + AR + "features/items/colors/ILayerColors;", null),
-            // VelocitySidecar: the entity format and the vertex layout Accelerated Rendering derives from it
-            new Member(Kind.STATIC_FIELD, IRIS + "vertices/IrisVertexFormats", "ENTITY", "Lcom/mojang/blaze3d/vertex/VertexFormat;", null),
-            new Member(Kind.METHOD, LAYOUT, "getSize", "()J", null),
-            new Member(Kind.METHOD, LAYOUT, "containsElement", "(" + ELEMENT + ")Z", null),
-            new Member(Kind.METHOD, LAYOUT, "getElementOffset", "(" + ELEMENT + ")I", null),
-            // VelocityDeltas: the size of a sharing entry
-            new Member(Kind.CONSTANT, BUILDER, "SHARING_SIZE", "J", 112L),
-            // the mixins: the delta entry behind a transform, and the velocity buffer of a ring buffer set
-            new Member(Kind.METHOD, BUFFERS, "reserveSharing", "()J", null),
-            new Member(Kind.METHOD, BUFFERS, "getSharing", "()I", null),
-            new Member(Kind.TYPE, BUILDER, null, null, null),
-            new Member(Kind.METHOD, BUILDER, "getProgramOverride", "()L" + OVERRIDE + ";", null),
-            // the delta entry of a draw found again in the mapped transform buffer, to take it back
-            new Member(Kind.METHOD, MAPPED_BUFFER, "getAddress", "()J", null),
-            new Member(Kind.METHOD, MAPPED_BUFFER, "getPosition", "()J", null),
-            new Member(Kind.METHOD, MAPPED_BUFFER, "addressAt", "(J)J", null),
-            new Member(Kind.METHOD, OVERRIDE, "overrideId", "()I", null),
-            // VelocityPrograms and the two dispatcher mixins: the pair of programs that writes velocities, held
-            // the way Accelerated Rendering holds its own pair, and the two programs added to its list
-            new Member(Kind.TYPE, OVERRIDE, null, null, null),
-            new Member(Kind.CONSTRUCTOR, OVERRIDE, "<init>", "(IL" + TRANSFORM_OVERRIDE + ";L" + UPLOADING_OVERRIDE + ";)V", null),
-            new Member(Kind.METHOD, OVERRIDE, "getVaryingSize", "()J", null),
-            new Member(Kind.METHOD, OVERRIDE, "getMeshInfoSize", "()J", null),
-            new Member(Kind.METHOD, OVERRIDE, "uploading", "()L" + UPLOADING_OVERRIDE + ";", null),
-            new Member(Kind.TYPE, UPLOADING_OVERRIDE, null, null, null),
-            new Member(Kind.TYPE, TRANSFORM_PROGRAM, null, null, null),
-            new Member(Kind.CONSTRUCTOR, TRANSFORM_PROGRAM, "<init>", KEY_AND_SIZE, null),
-            new Member(Kind.TYPE, UPLOADING_PROGRAM, null, null, null),
-            new Member(Kind.CONSTRUCTOR, UPLOADING_PROGRAM, "<init>", KEY_AND_SIZE, null),
-            new Member(Kind.TYPE, BARRIER_FLAGS, null, null, null),
-            new Member(Kind.STATIC_FIELD, BARRIER_FLAGS, "SHADER_STORAGE", "L" + BARRIER_FLAGS + ";", null),
-            new Member(Kind.INTERFACE_METHOD, AR + "core/buffers/environments/IBufferEnvironment", "getLayout", "()L" + LAYOUT + ";", null),
-            new Member(Kind.METHOD, AR + "core/buffers/accelerated/pools/StagingBufferPool", "getBuffer", "()L" + MUTABLE_BUFFER + ";", null),
-            new Member(Kind.TYPE, MUTABLE_BUFFER, null, null, null),
-            new Member(Kind.CONSTRUCTOR, MUTABLE_BUFFER, "<init>", "(JI)V", null),
-            new Member(Kind.METHOD, MUTABLE_BUFFER, "getSize", "()J", null),
-            new Member(Kind.METHOD, MUTABLE_BUFFER, "getBufferHandle", "()I", null),
-            new Member(Kind.METHOD, MUTABLE_BUFFER, "resizeTo", "(J)V", null),
-            new Member(Kind.METHOD, MUTABLE_BUFFER, "isResized", "()Z", null),
-            new Member(Kind.METHOD, MUTABLE_BUFFER, "mark", "()V", null),
-            new Member(Kind.METHOD, MUTABLE_BUFFER, "delete", "()V", null));
+    // What a call site in another package needs: public, and static or not as the instruction that uses the member.
+    private static final List<String> STATIC = List.of("public", "static");
+    private static final List<String> INSTANCE = List.of("public", "!static");
+    // A @Shadow or @Accessor member: the mixin is merged into its class, only the kind of member matters.
+    private static final List<String> OWN = List.of("!static");
+    // Compiled into the mod as a number.
+    private static final List<String> CONSTANT = List.of("static", "final");
+
+    private static final List<Branch> BRANCHES = List.of(
+            new Branch(ATTRIBUTE, null, List.of("vanilla.ShaderInstanceVelocityMixin")),
+            new Branch(VELOCITY, ATTRIBUTE, List.of("acceleratedrendering.AcceleratedBufferBuilderVelocityMixin", "acceleratedrendering.LoadComputeShaderEventMixin",
+                    "acceleratedrendering.MeshUploadingProgramDispatcherVelocityMixin", "acceleratedrendering.RingBuffersVelocityMixin",
+                    "acceleratedrendering.TransformProgramDispatcherVelocityMixin", "acceleratedrendering.VertexArrayAccessor", "vanilla.GameRendererFrameMixin",
+                    "vanilla.LevelRendererFrameMixin", "vanilla.VelocityHistoryHolderMixin")),
+            new Branch(ENTITY_OWNER, VELOCITY, List.of("vanilla.EntityRenderDispatcherOwnerMixin")),
+            new Branch(BLOCK_ENTITY_OWNER, VELOCITY, List.of("vanilla.BlockEntityRenderDispatcherOwnerMixin")),
+            new Branch(DECORATED_RENDERERS, VELOCITY, List.of("acceleratedrendering.DecoratedRendererAccessor", "acceleratedrendering.SheetedDecalTextureRendererAccessor")),
+            new Branch(ITEM_STACKS, BLOCK_ENTITY_OWNER, List.of("acceleratedrendering.ItemLayerColorsAccessor")));
+
+    private static final List<Hook> HOOKS = new ArrayList<>();
+
+    static {
+        // attribute: at_velocity is bound to its location in every program the game links
+        mixin(ATTRIBUTE, "net/minecraft/client/renderer/ShaderInstance", "", "", List.of(), List.of(field("net/minecraft/client/renderer/ShaderInstance", "programId", "I")));
+        mixin(ATTRIBUTE, "net/minecraft/client/renderer/ShaderInstance", "<init>",
+                "(Lnet/minecraft/server/packs/resources/ResourceProvider;Lnet/minecraft/resources/ResourceLocation;Lcom/mojang/blaze3d/vertex/VertexFormat;)V",
+                List.of(invoke("com/mojang/blaze3d/shaders/ProgramManager", "linkShader", "(Lcom/mojang/blaze3d/shaders/Shader;)V")), List.of());
+        mixin(ATTRIBUTE, "net/minecraft/client/renderer/ShaderInstance", "close", "()V", List.of(), List.of());
+
+        // velocity: the frame of the game, and what is drawn by whom
+        mixin(VELOCITY, "net/minecraft/client/renderer/GameRenderer", "render", "(" + DELTA_TRACKER + "Z)V",
+                List.of(invoke("net/minecraft/client/renderer/GameRenderer", "renderLevel", "(" + DELTA_TRACKER + ")V")), List.of());
+        mixin(VELOCITY, "net/minecraft/client/renderer/GameRenderer", "renderLevel", "(" + DELTA_TRACKER + ")V",
+                List.of(invoke("net/minecraft/client/renderer/LevelRenderer", "renderLevel", LEVEL_RENDER)), List.of());
+        mixin(VELOCITY, "net/minecraft/client/renderer/LevelRenderer", "renderLevel", LEVEL_RENDER, List.of(), List.of());
+        mixin(VELOCITY, "net/minecraft/world/entity/Entity", "", "", List.of(), List.of());
+        mixin(VELOCITY, "net/minecraft/world/level/block/entity/BlockEntity", "", "", List.of(), List.of());
+
+        // velocity: the compute path of Accelerated Rendering
+        mixin(VELOCITY, BUILDER, "", "", List.of(), List.of(field(BUILDER, "buffer", "L" + BUFFERS + ";"), field(BUILDER, "layout", "L" + LAYOUT + ";")));
+        mixin(VELOCITY, BUILDER, "beginTransform", "(Lorg/joml/Matrix4f;Lorg/joml/Matrix3f;)V", List.of(), List.of());
+        mixin(VELOCITY, BUILDER, "doRender", "(L" + RENDERER + ";Ljava/lang/Object;Lorg/joml/Matrix4f;Lorg/joml/Matrix3f;III)V", List.of(), List.of());
+        mixin(VELOCITY, BUFFERS, "", "", List.of(), List.of(field(BUFFERS, "environment", "L" + A + "core/buffers/environments/IBufferEnvironment;"),
+                field(BUFFERS, "vertexBuffer", "L" + A + "core/buffers/accelerated/pools/StagingBufferPool;"),
+                field(BUFFERS, "vertexArray", "L" + A + "core/backends/VertexArray;"), field(BUFFERS, "builders", "Ljava/util/Map;"),
+                field(BUFFERS, "sharingBuffer", "L" + MAPPED_BUFFER + ";")));
+        mixin(VELOCITY, BUFFERS, "reset", "()V", List.of(), List.of());
+        mixin(VELOCITY, BUFFERS, "bindTransformBuffers", "()V", List.of(), List.of());
+        mixin(VELOCITY, BUFFERS, "bindDrawBuffers", "()V", List.of(), List.of());
+        mixin(VELOCITY, BUFFERS, "delete", "()V", List.of(), List.of());
+        Anchor programOverride = invoke(BUILDER, "getProgramOverride", "()L" + OVERRIDE + ";");
+        mixin(VELOCITY, TRANSFORM_DISPATCHER, "dispatch", "(Ljava/util/Collection;)V", List.of(programOverride), List.of());
+        mixin(VELOCITY, TRANSFORM_DISPATCHER, "dispatch", "(L" + BUILDER + ";L" + STAGING_BUFFER + ";L" + STAGING_BUFFER + ";JJJJ)I", List.of(programOverride), List.of());
+        mixin(VELOCITY, UPLOADING_DISPATCHER, "dispatch", "(Ljava/util/Collection;L" + BUFFERS + ";)V",
+                List.of(invoke(OVERRIDE, "uploading", "()L" + UPLOADING_OVERRIDE + ";")), List.of());
+        mixin(VELOCITY, A + "core/programs/LoadComputeShaderEvent", "", "", List.of(), List.of(new Member("method", A + "core/programs/LoadComputeShaderEvent",
+                "loadComputeShader", "(Lnet/minecraft/resources/ResourceLocation;Lnet/minecraft/resources/ResourceLocation;[L" + BARRIER_FLAGS + ";)V", OWN)));
+        mixin(VELOCITY, A + "core/programs/LoadComputeShaderEvent", "build", "()Ljava/util/Map;", List.of(), List.of());
+        mixin(VELOCITY, A + "core/backends/VertexArray", "", "", List.of(), List.of(field(A + "core/backends/VertexArray", "vaoHandle", "I")));
+
+        // velocity: what the code of the mod calls in Iris
+        api(VELOCITY, I + "vertices/ImmediateState", new Member("field", I + "vertices/ImmediateState", "isRenderingLevel", "Z", STATIC));
+        api(VELOCITY, I + "shadows/ShadowRenderingState", new Member("method", I + "shadows/ShadowRenderingState", "areShadowsCurrentlyBeingRendered", "()Z", STATIC));
+        api(VELOCITY, HAND_RENDERER, new Member("field", HAND_RENDERER, "INSTANCE", "L" + HAND_RENDERER + ";", STATIC), method(HAND_RENDERER, "isActive", "()Z"));
+        api(VELOCITY, IRIS_API, new Member("method", IRIS_API, "getInstance", "()L" + IRIS_API + ";", STATIC), method(IRIS_API, "isShaderPackInUse", "()Z"));
+        api(VELOCITY, CAPTURED_STATE, new Member("field", CAPTURED_STATE, "INSTANCE", "L" + CAPTURED_STATE + ";", STATIC),
+                method(CAPTURED_STATE, "getGbufferModelView", "()Lorg/joml/Matrix4fc;"));
+        api(VELOCITY, I + "vertices/IrisVertexFormats", new Member("field", I + "vertices/IrisVertexFormats", "ENTITY", "Lcom/mojang/blaze3d/vertex/VertexFormat;", STATIC));
+
+        // velocity: what the code of the mod calls in Accelerated Rendering
+        api(VELOCITY, A + "features/entities/AcceleratedEntityShadowRenderer");
+        api(VELOCITY, LAYOUT, method(LAYOUT, "getSize", "()J"), method(LAYOUT, "containsElement", "(" + ELEMENT + ")Z"),
+                method(LAYOUT, "getElementOffset", "(" + ELEMENT + ")I"));
+        // The size of a sharing entry is compiled into the mod, and the ring buffer set has to reserve that much.
+        api(VELOCITY, BUILDER, new Member("field", BUILDER, "SHARING_SIZE", "J", CONSTANT), method(BUILDER, "getProgramOverride", "()L" + OVERRIDE + ";"));
+        api(VELOCITY, BUFFERS, method(BUFFERS, "reserveSharing", "()J"), method(BUFFERS, "getSharing", "()I"));
+        HOOKS.add(new Hook(VELOCITY, AR, "api", BUFFERS, "reserveSharing", "()J", List.of(new Anchor("LDC", "J", "", "112")), List.of()));
+        api(VELOCITY, MAPPED_BUFFER, method(MAPPED_BUFFER, "getAddress", "()J"), method(MAPPED_BUFFER, "getPosition", "()J"), method(MAPPED_BUFFER, "addressAt", "(J)J"));
+        api(VELOCITY, OVERRIDE, method(OVERRIDE, "overrideId", "()I"), method(OVERRIDE, "<init>", "(IL" + TRANSFORM_OVERRIDE + ";L" + UPLOADING_OVERRIDE + ";)V"),
+                method(OVERRIDE, "getVaryingSize", "()J"), method(OVERRIDE, "getMeshInfoSize", "()J"), method(OVERRIDE, "uploading", "()L" + UPLOADING_OVERRIDE + ";"));
+        api(VELOCITY, UPLOADING_OVERRIDE);
+        api(VELOCITY, TRANSFORM_PROGRAM, method(TRANSFORM_PROGRAM, "<init>", KEY_AND_SIZE));
+        api(VELOCITY, UPLOADING_PROGRAM, method(UPLOADING_PROGRAM, "<init>", KEY_AND_SIZE));
+        api(VELOCITY, BARRIER_FLAGS, new Member("field", BARRIER_FLAGS, "SHADER_STORAGE", "L" + BARRIER_FLAGS + ";", STATIC));
+        api(VELOCITY, A + "core/buffers/environments/IBufferEnvironment", method(A + "core/buffers/environments/IBufferEnvironment", "getLayout", "()L" + LAYOUT + ";"));
+        api(VELOCITY, A + "core/buffers/accelerated/pools/StagingBufferPool",
+                method(A + "core/buffers/accelerated/pools/StagingBufferPool", "getBuffer", "()L" + MUTABLE_BUFFER + ";"));
+        api(VELOCITY, MUTABLE_BUFFER, method(MUTABLE_BUFFER, "<init>", "(JI)V"), method(MUTABLE_BUFFER, "getSize", "()J"), method(MUTABLE_BUFFER, "getBufferHandle", "()I"),
+                method(MUTABLE_BUFFER, "resizeTo", "(J)V"), method(MUTABLE_BUFFER, "isResized", "()Z"), method(MUTABLE_BUFFER, "mark", "()V"),
+                method(MUTABLE_BUFFER, "delete", "()V"));
+
+        // velocity: the two compute shaders of Accelerated Rendering the two of this mod are made from
+        HOOKS.add(new Hook(VELOCITY, AR, "resource", AR, "assets/acceleratedrendering/shaders/compat/transform/iris_entity_vertex_transform_shader.compute",
+                "e4b4eeace229c903d0c02634a987a6f780744fbaa324725192e91a36b3274ecf", List.of(), List.of()));
+        HOOKS.add(new Hook(VELOCITY, AR, "resource", AR, "assets/acceleratedrendering/shaders/compat/uploading/iris_entity_mesh_uploading_shader.compute",
+                "64a14941f81478f739c41b119b51ad3fdbae8d8621c6db159cc55360ce7f5952", List.of(), List.of()));
+
+        // entity-owner, block-entity-owner: who is drawn
+        mixin(ENTITY_OWNER, "net/minecraft/client/renderer/entity/EntityRenderDispatcher", "render",
+                "(Lnet/minecraft/world/entity/Entity;DDDFFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;I)V", List.of(), List.of());
+        mixin(BLOCK_ENTITY_OWNER, "net/minecraft/client/renderer/blockentity/BlockEntityRenderDispatcher", "render",
+                "(Lnet/minecraft/world/level/block/entity/BlockEntity;FLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;)V", List.of(), List.of());
+
+        // decorated-renderers: the renderer inside the wrappers Accelerated Rendering makes anew for every call
+        String decorated = A + "core/buffers/accelerated/renderers/DecoratedRenderer";
+        String decal = A + "core/buffers/accelerated/renderers/SheetedDecalTextureRenderer";
+        mixin(DECORATED_RENDERERS, decorated, "", "", List.of(), List.of(field(decorated, "renderer", "L" + RENDERER + ";")));
+        mixin(DECORATED_RENDERERS, decal, "", "", List.of(), List.of(field(decal, "renderer", "L" + RENDERER + ";")));
+
+        // item-stacks: the stack an item model of a block entity is drawn for
+        String colors = A + "features/items/colors/ItemLayerColors";
+        mixin(ITEM_STACKS, colors, "", "", List.of(), List.of(field(colors, "itemStack", "Lnet/minecraft/world/item/ItemStack;")));
+        api(ITEM_STACKS, ITEM_CONTEXT, method(ITEM_CONTEXT, "layerColors", "()L" + A + "features/items/colors/ILayerColors;"));
+    }
 
     private VelocityLinkage() {
     }
 
-    public static List<Member> members() {
-        return MEMBERS;
+    private static String host(String owner) {
+        return owner.startsWith(A) ? AR : owner.startsWith(I) ? IRIS : MINECRAFT;
     }
 
-    /** True for the classes this list is about. */
-    public static boolean covers(String internalName) {
-        return internalName.startsWith(IRIS) || internalName.startsWith(AR);
+    private static Anchor invoke(String owner, String name, String desc) {
+        return new Anchor("INVOKE", owner, name, desc);
     }
 
-    /** The first member of the list that the given class files do not have as this mod uses it, or null when all are there. */
-    public static Member firstMissing(Classes classes) throws Exception {
-        for (Member member : MEMBERS) {
-            if (!present(member, classes)) {
-                return member;
+    private static Member field(String owner, String name, String desc) {
+        return new Member("field", owner, name, desc, OWN);
+    }
+
+    private static Member method(String owner, String name, String desc) {
+        return new Member("method", owner, name, desc, INSTANCE);
+    }
+
+    private static void mixin(String branch, String owner, String method, String desc, List<Anchor> anchors, List<Member> members) {
+        HOOKS.add(new Hook(branch, host(owner), "mixin", owner, method, desc, anchors, members));
+    }
+
+    private static void api(String branch, String owner, Member... members) {
+        HOOKS.add(new Hook(branch, host(owner), "api", owner, "", "", List.of(), List.of(members)));
+    }
+
+    public static List<Hook> hooks() {
+        return List.copyOf(HOOKS);
+    }
+
+    public static List<Branch> branches() {
+        return BRANCHES;
+    }
+
+    /** The branch of a mixin, by its name in the mixin config ("vanilla.GameRendererFrameMixin"), or null. */
+    public static String branchOf(String mixin) {
+        for (Branch branch : BRANCHES) {
+            if (branch.mixins().contains(mixin)) {
+                return branch.name();
             }
         }
         return null;
     }
 
-    private static boolean present(Member member, Classes classes) throws Exception {
-        ClassNode owner = classes.get(member.owner);
+    /** True for the classes the code references of the mod are compared with (verify.py). */
+    public static boolean covers(String internalName) {
+        return internalName.startsWith(I) || internalName.startsWith(A);
+    }
+
+    /** Checks every hook; a branch is applied when all its hooks are there and the branch it needs is applied. */
+    public static Result check(Classes classes, Resources resources) throws Exception {
+        Set<String> warnings = new LinkedHashSet<>();
+        Set<String> failed = new HashSet<>();
+        int unavailable = 0;
+        for (Hook hook : HOOKS) {
+            List<String> missing = missing(hook, classes, resources);
+            if (!missing.isEmpty()) {
+                unavailable++;
+                failed.add(hook.branch());
+                for (String what : missing) {
+                    warnings.add("[" + ADDON + "] hook unavailable: " + hook.branch() + " -> " + hook.where() + " (" + what + ")");
+                }
+            }
+        }
+        Set<String> applied = new LinkedHashSet<>();
+        Map<String, String> backedOff = new LinkedHashMap<>();
+        for (Branch branch : BRANCHES) {
+            if (failed.contains(branch.name())) {
+                backedOff.put(branch.name(), "hook unavailable");
+            } else if (branch.requires() != null && !applied.contains(branch.requires())) {
+                backedOff.put(branch.name(), "needs " + branch.requires());
+            } else {
+                applied.add(branch.name());
+            }
+        }
+        return new Result(List.copyOf(warnings), applied, backedOff, HOOKS.size(), unavailable);
+    }
+
+    /** What of the hook is not there, each as the WARN line names it; empty when it is all there. */
+    public static List<String> missing(Hook hook, Classes classes, Resources resources) throws Exception {
+        List<String> missing = new ArrayList<>();
+        if (hook.kind().equals("resource")) {
+            byte[] bytes = resources.get(hook.owner(), hook.method());
+            if (bytes == null) {
+                missing.add("missing");
+            } else {
+                String found = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+                if (!found.equals(hook.desc())) {
+                    missing.add("sha256 " + found + " != " + hook.desc());
+                }
+            }
+            return missing;
+        }
+        ClassNode owner = classes.get(hook.owner());
         if (owner == null) {
-            return false;
+            missing.add("class " + hook.owner());
+            return missing;
         }
-        boolean isInterface = (owner.access & Opcodes.ACC_INTERFACE) != 0;
-        switch (member.kind) {
-            case TYPE:
-                return true;
-            case FIELD:
-            case STATIC_FIELD:
-            case CONSTANT: {
-                FieldNode field = field(owner, member, classes, new HashSet<>());
-                if (field == null || isStatic(field.access) == (member.kind == Kind.FIELD)) {
-                    return false;
+        if (!hook.method().isEmpty()) {
+            MethodNode method = declared(owner, hook.method(), hook.desc());
+            if (method == null) {
+                missing.add("method " + hook.owner() + "#" + hook.method() + " " + hook.desc());
+            } else {
+                for (Anchor anchor : hook.anchors()) {
+                    if (!contains(method, anchor)) {
+                        missing.add(anchor.toString());
+                    }
                 }
-                return member.kind != Kind.CONSTANT || ((field.access & Opcodes.ACC_FINAL) != 0 && Objects.equals(field.value, member.value));
-            }
-            case CONSTRUCTOR: {
-                MethodNode constructor = declared(owner, member);
-                return constructor != null && !isInterface;
-            }
-            default: {
-                boolean wantInterface = member.kind == Kind.INTERFACE_METHOD || member.kind == Kind.STATIC_INTERFACE_METHOD;
-                boolean wantStatic = member.kind == Kind.STATIC_METHOD || member.kind == Kind.STATIC_INTERFACE_METHOD;
-                if (isInterface != wantInterface) {
-                    return false;
-                }
-                MethodNode method = wantStatic && wantInterface ? declared(owner, member) : method(owner, member, classes, new HashSet<>());
-                return method != null && isStatic(method.access) == wantStatic;
             }
         }
+        for (Member member : hook.members()) {
+            int state = state(member, classes);
+            if (state != PRESENT) {
+                // A member that is there without the modifiers the mod needs is named with them.
+                missing.add(state == ABSENT ? member.toString() : member + " " + String.join(" ", member.access()));
+            }
+        }
+        return missing;
     }
 
-    private static boolean isStatic(int access) {
-        return (access & Opcodes.ACC_STATIC) != 0;
+    private static boolean contains(MethodNode method, Anchor anchor) {
+        for (AbstractInsnNode insn : method.instructions) {
+            switch (anchor.type()) {
+                case "INVOKE" -> {
+                    if (insn instanceof MethodInsnNode call && call.owner.equals(anchor.owner()) && call.name.equals(anchor.name()) && call.desc.equals(anchor.desc())) {
+                        return true;
+                    }
+                }
+                case "FIELD" -> {
+                    if (insn instanceof FieldInsnNode access && access.owner.equals(anchor.owner()) && access.name.equals(anchor.name())
+                            && access.desc.equals(anchor.desc())) {
+                        return true;
+                    }
+                }
+                case "LDC" -> {
+                    if (insn instanceof LdcInsnNode constant && constantType(constant.cst).equals(anchor.owner()) && String.valueOf(constant.cst).equals(anchor.desc())) {
+                        return true;
+                    }
+                }
+                default -> {
+                    return false;
+                }
+            }
+        }
+        return false;
     }
 
-    private static MethodNode declared(ClassNode node, Member member) {
+    private static String constantType(Object value) {
+        return value instanceof Integer ? "I" : value instanceof Long ? "J" : value instanceof Float ? "F" : value instanceof Double ? "D"
+                : value instanceof String ? "java/lang/String" : "java/lang/Class";
+    }
+
+    private static final Map<String, Integer> FLAGS = Map.of("public", Opcodes.ACC_PUBLIC, "private", Opcodes.ACC_PRIVATE, "protected", Opcodes.ACC_PROTECTED,
+            "static", Opcodes.ACC_STATIC, "final", Opcodes.ACC_FINAL);
+
+    private static final int ABSENT = 0;
+    private static final int OTHER_ACCESS = 1;
+    private static final int PRESENT = 2;
+
+    private static int state(Member member, Classes classes) throws Exception {
+        ClassNode owner = classes.get(member.owner());
+        if (owner == null) {
+            return ABSENT;
+        }
+        int access;
+        if (member.kind().equals("field")) {
+            FieldNode field = field(owner, member, classes, new HashSet<>());
+            if (field == null) {
+                return ABSENT;
+            }
+            access = field.access;
+        } else {
+            MethodNode method = member.name().equals("<init>") ? declared(owner, member.name(), member.desc()) : method(owner, member, classes, new HashSet<>());
+            if (method == null) {
+                return ABSENT;
+            }
+            access = method.access;
+        }
+        for (String flag : member.access()) {
+            boolean set = (access & FLAGS.get(flag.replace("!", ""))) != 0;
+            if (set == flag.startsWith("!")) {
+                return OTHER_ACCESS;
+            }
+        }
+        return PRESENT;
+    }
+
+    private static MethodNode declared(ClassNode node, String name, String desc) {
         for (MethodNode method : node.methods) {
-            if (method.name.equals(member.name) && method.desc.equals(member.descriptor)) {
+            if (method.name.equals(name) && method.desc.equals(desc)) {
                 return method;
             }
         }
@@ -225,7 +465,7 @@ public final class VelocityLinkage {
 
     // The way the Java VM looks a member up: in the class, then in what it extends and implements.
     private static MethodNode method(ClassNode node, Member member, Classes classes, Set<String> seen) throws Exception {
-        MethodNode found = declared(node, member);
+        MethodNode found = declared(node, member.name(), member.desc());
         if (found != null) {
             return found;
         }
@@ -240,7 +480,7 @@ public final class VelocityLinkage {
 
     private static FieldNode field(ClassNode node, Member member, Classes classes, Set<String> seen) throws Exception {
         for (FieldNode field : node.fields) {
-            if (field.name.equals(member.name) && field.desc.equals(member.descriptor)) {
+            if (field.name.equals(member.name()) && field.desc.equals(member.desc())) {
                 return field;
             }
         }
@@ -263,7 +503,7 @@ public final class VelocityLinkage {
             names.addAll(node.interfaces);
         }
         for (String name : names) {
-            // Nothing of the two mods is declared in a class of the Java runtime.
+            // Nothing the mod uses is declared in a class of the Java runtime.
             if (name.startsWith("java/") || !seen.add(name)) {
                 continue;
             }

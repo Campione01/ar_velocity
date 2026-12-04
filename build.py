@@ -4,6 +4,10 @@
     python build.py            compile and package out/ar_velocity-<version>.jar, print its listing
     python build.py --quiet    same, without the listing
 
+The jar holds META-INF/hooks/ar_velocity.json, the list of the places in Iris, Accelerated Rendering and the game the
+mod hooks into, which out/HOOKS.md shows in readable form. Both are written by tools/HooksManifest.java from the hook
+table in the classes just compiled (arvelocity.VelocityLinkage), the one the mod checks at startup: there is no second list.
+
 NeoForge 1.21.1 runs Mojang names, so the classes are used as compiled: no remapping, no refmap.
 Where the JDK and the jars to compile against are is read from build.local.json: build.example.json lists the
 entries, BUILDING.md says where each file comes from. Nothing outside this folder is written. Inputs are only
@@ -21,7 +25,7 @@ import zipfile
 from pathlib import Path
 
 MOD_ID = "ar_velocity"
-VERSION = "0.1.6"
+VERSION = "0.1.7"
 
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "src" / "main" / "java"
@@ -30,6 +34,10 @@ OUT = ROOT / "out"
 CLASSES = OUT / "classes"
 JAR = OUT / f"{MOD_ID}-{VERSION}.jar"
 LIB_CACHE = ROOT / "work" / "lib"
+GENERATED = OUT / "generated"
+HOOKS_JSON = GENERATED / "META-INF" / "hooks" / f"{MOD_ID}.json"
+HOOKS_MD = OUT / "HOOKS.md"
+HOOKS_TOOL = ROOT / "tools" / "HooksManifest.java"
 
 SETTINGS_FILE = ROOT / "build.local.json"
 SETTINGS_KEYS = ("jdk_home", "minecraft_libraries", "version_json", "neoforge_merged_jar", "neoforge_universal_jar",
@@ -44,6 +52,22 @@ SHADERS = {
     "assets/ar_velocity/shaders/compat/uploading/iris_entity_mesh_uploading_shader.compute":
         "6af5744156cbdf7610e84b26dcc6f88995aabafdd199b02d4e302038e1e2ed32",
 }
+
+# The builds of the hosts this version was verified with, by the released file name and its sha256: records in the
+# hooks manifest, not a requirement, and not the jars this build compiles against.
+VERIFIED_DATE = "2026-12-03"
+VERIFIED = [
+    ("acceleratedrendering", "1.0.14-1.21.1-alpha", "acceleratedrendering-1.0.14-1.21.1-alpha.jar",
+     "f567f7a88c241e5e4266ee1804bd89e31f4fd6faf31745ed14f4a0a0a0e199cc"),
+    ("acceleratedrendering", "1.0.16-1.21.1-alpha", "acceleratedrendering-1.0.16-1.21.1-alpha.jar",
+     "e53215b3757c5327d065b365fe0a6596337bc7274bf186b74d9acde511733cf6"),
+    ("acceleratedrendering", "1.0.17-1.21.1-alpha", "acceleratedrendering-1.0.17-1.21.1-alpha.jar",
+     "37af73b3cd3c55198a7c98d7df45df599c1fa186b8ca996eab12a2c5ca163d7d"),
+    ("iris", "1.8.13-snapshot+mc1.21.1-local", "iris-neoforge-1.8.13-snapshot+mc1.21.1-local.jar",
+     "f7282fb0d1cb140cf055a71a0d9a9370c765429c110795ee996ba38f05b5e458"),
+    ("minecraft", "1.21.1+neoforge-21.1.268", "neoforge-21.1.268-client.jar",
+     "374997701b28d3c9374d5dd5fa8bdd96e4143a6786ccba660246b4451a0be23d"),
+]
 
 _settings = None
 
@@ -177,7 +201,7 @@ def javac(sources, out_dir, jars, lint="-Xlint:all"):
     classpath_file = out_dir.with_name(out_dir.name + "-classpath.txt")
     joined = os.pathsep.join(str(jar) for jar in jars).replace("\\", "/")
     classpath_file.write_text(f'-cp "{joined}"\n', encoding="utf-8", newline="\n")
-    command = [tool("javac"), "--release", "21", "-encoding", "UTF-8", "-proc:none", "-g", lint,
+    command = [tool("javac"), "-J-Xmx2g", "--release", "21", "-encoding", "UTF-8", "-proc:none", "-g", lint,
                "-d", str(out_dir), f"@{classpath_file}", f"@{listing}"]
     code, output = run(command)
     if output:
@@ -195,6 +219,31 @@ def compile_sources():
     warnings = javac(sources, CLASSES, classpath(), "-Xlint:all,-classfile,-processing")
     classes = sorted(CLASSES.rglob("*.class"))
     print(f"javac --release 21: {len(sources)} sources -> {len(classes)} classes, 0 errors, {warnings} warnings")
+
+
+def library(prefix):
+    """The library jar of the game whose file name starts with prefix."""
+    for jar in game_libraries():
+        if jar.name.startswith(prefix):
+            return jar
+    fail(f"no library {prefix}* in the version manifest")
+
+
+def write_hooks():
+    """Writes META-INF/hooks/<mod id>.json (into out/generated, packaged with the classes) and out/HOOKS.md."""
+    asm = [library("asm-9"), library("asm-tree-9")]
+    tool_classes = OUT / "tools-hooks"
+    javac([HOOKS_TOOL], tool_classes, asm + [CLASSES])
+    if GENERATED.exists():
+        shutil.rmtree(GENERATED)
+    joined = os.pathsep.join(str(entry) for entry in [tool_classes, CLASSES] + asm).replace("\\", "/")
+    classpath_file = OUT / "hooks-classpath.txt"
+    classpath_file.write_text(f'-cp "{joined}"\n', encoding="utf-8", newline="\n")
+    records = [f"{host}|{version}|{name}|{digest}|{VERIFIED_DATE}" for host, version, name, digest in VERIFIED]
+    code, output = run([tool("java"), "-Xmx256m", f"@{classpath_file}", "HooksManifest", VERSION, str(HOOKS_JSON), str(HOOKS_MD), *records])
+    if code != 0:
+        print(output)
+        fail(f"the hooks manifest could not be written (exit code {code})")
 
 
 def check_shaders():
@@ -219,8 +268,8 @@ def package():
         encoding="utf-8", newline="\n")
     if JAR.exists():
         JAR.unlink()
-    command = [tool("jar"), "--create", "--file", str(JAR), "--manifest", str(manifest),
-               "-C", str(CLASSES), ".", "-C", str(RESOURCES), "."]
+    command = [tool("jar"), "-J-Xmx1g", "--create", "--file", str(JAR), "--manifest", str(manifest),
+               "-C", str(CLASSES), ".", "-C", str(RESOURCES), ".", "-C", str(GENERATED), "."]
     code, output = run(command)
     if output:
         print(output)
@@ -242,6 +291,7 @@ def main():
     print(version)
     check_shaders()
     compile_sources()
+    write_hooks()
     package()
     if "--quiet" in sys.argv[1:]:
         print(JAR)

@@ -19,6 +19,7 @@
 
 package arvelocity.mixin.acceleratedrendering;
 
+import arvelocity.StackColors;
 import com.github.argon4w.acceleratedrendering.features.items.colors.ItemLayerColors;
 import net.minecraft.world.item.ItemStack;
 import org.spongepowered.asm.mixin.Mixin;
@@ -27,7 +28,8 @@ import org.spongepowered.asm.mixin.gen.Accessor;
 // The colours an item model is drawn with are those of a stack: the only thing a draw carries that says which
 // item it is of.
 @Mixin(value = ItemLayerColors.class, remap = false)
-public interface ItemLayerColorsAccessor {
+public interface ItemLayerColorsAccessor extends StackColors {
+    @Override
     @Accessor("itemStack")
     ItemStack arvelocity$itemStack();
 }

@@ -20,7 +20,7 @@
 package arvelocity;
 
 import net.neoforged.fml.loading.LoadingModList;
-import net.neoforged.neoforgespi.language.IModInfo;
+import net.neoforged.fml.loading.moddiscovery.ModFileInfo;
 import org.objectweb.asm.tree.ClassNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,35 +29,33 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 import org.spongepowered.asm.service.IClassBytecodeProvider;
 import org.spongepowered.asm.service.MixinService;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
  * The switch of the mod. Without Accelerated Rendering and Iris, or with -Darvelocity.disable=true, no mixin
- * is applied and nothing else of this mod ever runs. With a build of Accelerated Rendering this build of the
- * mod has not been verified with (VERIFIED_AR_VERSIONS), or when the installed Iris or Accelerated Rendering
- * lacks something this build refers to (VelocityLinkage), the mod is inert: Accelerated Rendering is left as it
- * is and no motion vector is written. The one mixin that still applies then needs neither mod: it keeps
- * at_velocity on its fixed attribute location, where nothing feeds it and shader packs read "no data".
- * -Darvelocity.anyArVersion=true lifts the version check and leaves the decision to VelocityLinkage.
+ * is applied and nothing else of this mod ever runs. Otherwise the hooks of every branch (VelocityLinkage) are
+ * checked first, from class and resource bytes: a branch whose hooks are all there is applied silently, one that
+ * misses a hook, or needs a branch that backs off, is not applied at all and leaves its part of Accelerated
+ * Rendering and the game as it is. Every missing hook is named in one WARN line; the result is one INFO line.
  */
 public class ArVelocityMixinPlugin implements IMixinConfigPlugin {
     private static final Logger LOGGER = LoggerFactory.getLogger("ar_velocity");
 
-    private static final String ATTRIBUTE_MIXIN = ".vanilla.ShaderInstanceVelocityMixin";
-
     private static final String AR_MOD_ID = "acceleratedrendering";
 
-    /** The versions of Accelerated Rendering, as its mods.toml states them, that this build has been verified with. */
-    public static final List<String> VERIFIED_AR_VERSIONS = List.of("1.0.14-1.21.1-alpha", "1.0.16-1.21.1-alpha", "1.0.17-1.21.1-alpha");
-
-    public static final String ANY_AR_VERSION_PROPERTY = "arvelocity.anyArVersion";
-
+    private String mixinPackage = "";
     private boolean apply;
-    private boolean inert;
+    private Set<String> branches = Set.of();
 
     @Override
     public void onLoad(String mixinPackage) {
+        this.mixinPackage = mixinPackage + ".";
         boolean disabled = Boolean.getBoolean("arvelocity.disable");
         boolean acceleratedRendering = isLoaded(AR_MOD_ID);
         boolean iris = isLoaded("iris");
@@ -67,70 +65,47 @@ public class ArVelocityMixinPlugin implements IMixinConfigPlugin {
                     disabled, acceleratedRendering, iris);
             return;
         }
-        String version = installedVersion(AR_MOD_ID);
-        if (version == null || !VERIFIED_AR_VERSIONS.contains(version)) {
-            String installed = version == null ? "of a version that could not be read" : "version " + version;
-            if (!Boolean.getBoolean(ANY_AR_VERSION_PROPERTY)) {
-                inert = true;
-                LOGGER.error("ar_velocity: inert, no motion vectors: the installed Accelerated Rendering is {}, and this build of ar_velocity is verified "
-                        + "only with {}. Accelerated Rendering is left unchanged; only the binding of at_velocity to its attribute location stays. "
-                        + "Start with -D{}=true to let the check of the classes this build uses decide instead", installed,
-                        listed(VERIFIED_AR_VERSIONS), ANY_AR_VERSION_PROPERTY);
-                return;
-            }
-            LOGGER.warn("ar_velocity: the installed Accelerated Rendering is {}, not one this build is verified with ({}); -D{}=true lifts that check, "
-                    + "and the check of the classes this build uses decides alone", installed, String.join(", ", VERIFIED_AR_VERSIONS), ANY_AR_VERSION_PROPERTY);
+        VelocityLinkage.Result result;
+        try {
+            IClassBytecodeProvider provider = MixinService.getService().getBytecodeProvider();
+            // Several hooks are in one class: each class is read once.
+            Map<String, Optional<ClassNode>> read = new HashMap<>();
+            result = VelocityLinkage.check(name -> {
+                Optional<ClassNode> node = read.get(name);
+                if (node == null) {
+                    try {
+                        node = Optional.of(provider.getClassNode(name));
+                    } catch (ClassNotFoundException e) {
+                        node = Optional.empty();
+                    }
+                    read.put(name, node);
+                }
+                return node.orElse(null);
+            }, ArVelocityMixinPlugin::resource);
+        } catch (Throwable t) {
+            // Unchecked hooks could be missing, and a missing anchor would stop the game: only the binding of the
+            // attribute, which touches nothing of Iris and Accelerated Rendering, is applied.
+            LOGGER.warn("ar_velocity: the hooks in Iris, Accelerated Rendering and the game could not be checked before use, so only the binding of "
+                    + "at_velocity is applied: {}", t.toString());
+            branches = Set.of(VelocityLinkage.ATTRIBUTE);
+            return;
         }
-        VelocityLinkage.Member missing = missingMember();
-        inert = missing != null;
-        if (inert) {
-            LOGGER.error("ar_velocity: inert, no motion vectors: the installed {} does not have {} as this build of ar_velocity uses it. Accelerated Rendering "
-                    + "is left unchanged; only the binding of at_velocity to its attribute location stays", missing.mod(), missing);
-        } else {
-            LOGGER.info("ar_velocity: applying mixins (Accelerated Rendering and Iris are present)");
+        for (String warning : result.warnings()) {
+            LOGGER.warn(warning);
         }
-    }
-
-    /** "a", "a and b", "a, b and c". */
-    private static String listed(List<String> items) {
-        int last = items.size() - 1;
-        return last <= 0 ? String.join("", items) : String.join(", ", items.subList(0, last)) + " and " + items.get(last);
+        branches = result.applied();
+        LOGGER.info(result.summary());
     }
 
     private static boolean isLoaded(String modId) {
         return LoadingModList.get().getModFileById(modId) != null;
     }
 
-    /** The version the mod loader has read for the mod, or null when there is none to read. */
-    private static String installedVersion(String modId) {
-        try {
-            for (IModInfo mod : LoadingModList.get().getModFileById(modId).getMods()) {
-                if (modId.equals(mod.getModId())) {
-                    return mod.getVersion().toString();
-                }
-            }
-        } catch (RuntimeException | LinkageError e) {
-            LOGGER.debug("ar_velocity: the version of {} could not be read", modId, e);
-        }
-        return null;
-    }
-
-    private static VelocityLinkage.Member missingMember() {
-        try {
-            IClassBytecodeProvider provider = MixinService.getService().getBytecodeProvider();
-            return VelocityLinkage.firstMissing(name -> {
-                try {
-                    return provider.getClassNode(name);
-                } catch (ClassNotFoundException e) {
-                    return null;
-                }
-            });
-        } catch (Throwable t) {
-            // Not being able to look is not the same as something missing: VelocityContext still catches a
-            // linkage error when it happens.
-            LOGGER.warn("ar_velocity: the classes of Iris and Accelerated Rendering could not be checked before use: {}", t.toString());
-            return null;
-        }
+    /** A resource of an installed mod, read from its mod file; null when there is none. */
+    private static byte[] resource(String modId, String path) throws Exception {
+        ModFileInfo file = LoadingModList.get().getModFileById(modId);
+        Path found = file == null ? null : file.getFile().findResource(path.split("/"));
+        return found == null || !Files.isRegularFile(found) ? null : Files.readAllBytes(found);
     }
 
     @Override
@@ -140,7 +115,12 @@ public class ArVelocityMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-        return apply && (!inert || mixinClassName.endsWith(ATTRIBUTE_MIXIN));
+        if (!apply) {
+            return false;
+        }
+        String mixin = mixinClassName.startsWith(mixinPackage) ? mixinClassName.substring(mixinPackage.length()) : mixinClassName;
+        String branch = VelocityLinkage.branchOf(mixin);
+        return branch != null && branches.contains(branch);
     }
 
     @Override

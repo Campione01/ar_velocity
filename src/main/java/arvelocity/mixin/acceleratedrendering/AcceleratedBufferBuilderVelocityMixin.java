@@ -67,7 +67,7 @@ public abstract class AcceleratedBufferBuilderVelocityMixin implements VelocityW
     // beginTransform is the only writer of a per-draw transform entry; its matrix is the pose P of the draw.
     // The velocity programs read the delta of a transform from the entry behind it, so every transform of a
     // builder they process gets that second entry, whether or not there is a delta to put into it.
-    @Inject(method = "beginTransform", at = @At("TAIL"))
+    @Inject(method = "beginTransform(Lorg/joml/Matrix4f;Lorg/joml/Matrix3f;)V", at = @At("TAIL"))
     private void arvelocity$appendDelta(Matrix4f transform, Matrix3f normal, CallbackInfo ci) {
         if (!this.arvelocity$writesVelocities()) {
             return;
@@ -81,7 +81,7 @@ public abstract class AcceleratedBufferBuilderVelocityMixin implements VelocityW
     }
 
     // doRender is where the renderer object (model part, bone, baked model) of a draw is known, and what it draws with.
-    @Inject(method = "doRender", at = @At("HEAD"))
+    @Inject(method = "doRender(Lcom/github/argon4w/acceleratedrendering/core/buffers/accelerated/renderers/IAcceleratedRenderer;Ljava/lang/Object;Lorg/joml/Matrix4f;Lorg/joml/Matrix3f;III)V", at = @At("HEAD"))
     private void arvelocity$enterRenderer(IAcceleratedRenderer<?> renderer, Object context, Matrix4f transform, Matrix3f normal, int light, int overlay,
                                           int color, CallbackInfo ci) {
         if (this.arvelocity$writesVelocities() && RenderSystem.isOnRenderThread()) {
@@ -89,7 +89,7 @@ public abstract class AcceleratedBufferBuilderVelocityMixin implements VelocityW
         }
     }
 
-    @Inject(method = "doRender", at = @At("RETURN"))
+    @Inject(method = "doRender(Lcom/github/argon4w/acceleratedrendering/core/buffers/accelerated/renderers/IAcceleratedRenderer;Ljava/lang/Object;Lorg/joml/Matrix4f;Lorg/joml/Matrix3f;III)V", at = @At("RETURN"))
     private void arvelocity$leaveRenderer(CallbackInfo ci) {
         if (this.arvelocity$writesVelocities() && RenderSystem.isOnRenderThread()) {
             VelocityContext.popRenderer();
