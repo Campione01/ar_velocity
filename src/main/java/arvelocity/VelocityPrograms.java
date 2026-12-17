@@ -74,10 +74,13 @@ public final class VelocityPrograms {
 
     /** The pair the vertex transform of a builder is run with. */
     public static ProgramOverride of(AcceleratedBufferBuilder builder, ProgramOverride override) {
-        if (override.overrideId() != 0 || !(builder instanceof VelocityWriter writer) || !writer.arvelocity$writesVelocities()) {
+        // A reader can disappear or the pipeline can change between filling and sealing the set.
+        // In that case the builder still has delta entries, but there is no velocity output bound.
+        if (override.overrideId() != 0 || !(builder instanceof VelocityWriter writer) || !writer.arvelocity$writesVelocities()
+                || !(builder.getBuffer() instanceof VelocityRing set) || !set.arvelocity$writesVelocities()) {
             return override;
         }
-        ProgramOverride pair = pair(override);
+        ProgramOverride pair = PAIRS.get(override);
         return pair == null ? override : pair;
     }
 

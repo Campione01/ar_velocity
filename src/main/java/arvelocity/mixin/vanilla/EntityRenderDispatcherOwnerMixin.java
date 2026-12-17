@@ -42,7 +42,7 @@ public class EntityRenderDispatcherOwnerMixin {
             original.call(entity, x, y, z, rotationYaw, partialTicks, poseStack, bufferSource, packedLight);
             return;
         }
-        VelocityContext.pushOwner(entity);
+        VelocityContext.pushOwner(entity, (float) x, (float) y, (float) z);
         try {
             original.call(entity, x, y, z, rotationYaw, partialTicks, poseStack, bufferSource, packedLight);
         } finally {

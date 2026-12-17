@@ -116,6 +116,13 @@ public final class VelocityContext {
     private static float cameraDy;
     private static float cameraDz;
 
+    static double cameraX() { return cameraX; }
+    static double cameraY() { return cameraY; }
+    static double cameraZ() { return cameraZ; }
+    static float cameraDx() { return cameraDx; }
+    static float cameraDy() { return cameraDy; }
+    static float cameraDz() { return cameraDz; }
+
     private static boolean failed;
     private static boolean noStacks;
     private static boolean toldCycles;
@@ -139,6 +146,12 @@ public final class VelocityContext {
     private static final ArrayList<Object> outerOwnerRenderers = new ArrayList<>();
     private static final ArrayList<Object> outerOwnerThings = new ArrayList<>();
     private static final IntArrayList outerOwnerDepths = new IntArrayList();
+    // The dispatcher already interpolated the position for this render.
+    private static float[] origins = new float[24];
+    static float origin(int axis) {
+        int at = outerOwners.size() * 3 - 3;
+        return at < 0 ? Float.NaN : origins[at + axis];
+    }
     private static final ArrayList<Object> outerRenderers = new ArrayList<>();
     private static final ArrayList<Object> outerThings = new ArrayList<>();
 
@@ -216,6 +229,10 @@ public final class VelocityContext {
      * a frame here; the camera movement is the one since that of the frame before.
      */
     public static void beginLevel(double x, double y, double z) {
+        beginLevel(x, y, z, null);
+    }
+
+    public static void beginLevel(double x, double y, double z, Object camera) {
         boolean own = path == LEVEL;
         boolean outermost = levelDepth++ == 0;
         levelBegan = true;
@@ -268,10 +285,17 @@ public final class VelocityContext {
             cameraKnown = true;
         }
         advance();
+        CpuMotion.frame(frame, frameRatio > 0.0f, cameraDx, cameraDy, cameraDz);
+        ParticleFrames.begin(frame, frameRatio > 0.0f, camera);
     }
 
     /** The level render that started last has ended. */
     public static void endLevel() {
+        if (following) {
+            ParticleFrames.finish();
+            CpuMotion.finish();
+            if (Coverage.ENABLED) Coverage.flush();
+        }
         if (levelDepth > 0) {
             levelDepth--;
         }
@@ -316,6 +340,24 @@ public final class VelocityContext {
     }
 
     public static void pushOwner(Object candidate) {
+        if (candidate instanceof BlockEntity block && cameraKnown && (ArVelocityMixinPlugin.cpuMask & 1) != 0) {
+            var p = block.getBlockPos();
+            if (p != null) {
+                pushOwner(candidate, (float) (p.getX() - cameraX), (float) (p.getY() - cameraY), (float) (p.getZ() - cameraZ));
+                return;
+            }
+        }
+        pushOwner(candidate, Float.NaN, Float.NaN, Float.NaN);
+    }
+
+    public static void pushOwner(Object candidate, float x, float y, float z) {
+        CpuMotion.boundary();
+        int at = outerOwners.size() * 3;
+        if (at + 3 > origins.length) origins = java.util.Arrays.copyOf(origins, origins.length * 2);
+        origins[at] = x;
+        origins[at + 1] = y;
+        origins[at + 2] = z;
+        if (Coverage.ENABLED && mainView()) Coverage.owner(candidate);
         outerOwners.add(owner);
         outerOwnerRenderers.add(renderer);
         outerOwnerThings.add(thing);
@@ -326,6 +368,7 @@ public final class VelocityContext {
     }
 
     public static void popOwner() {
+        CpuMotion.boundary();
         int last = outerOwners.size() - 1;
         if (last < 0) {
             owner = null;
@@ -360,6 +403,11 @@ public final class VelocityContext {
         int last = outerRenderers.size() - 1;
         renderer = last < 0 ? null : outerRenderers.remove(last);
         thing = last < 0 ? null : outerThings.remove(last);
+    }
+
+    public static boolean mainView() {
+        return following && ImmediateState.isRenderingLevel && !ShadowRenderingState.areShadowsCurrentlyBeingRendered()
+                && !HandRenderer.INSTANCE.isActive() && IrisApi.getInstance().isShaderPackInUse();
     }
 
     public static Object currentOwner() {
@@ -431,32 +479,32 @@ public final class VelocityContext {
      * @param ring the ring buffer set the entry is in, which can take it back until its compute programs run;
      *             null when nothing can
      */
-    public static void writeDelta(long address, Matrix4f transform, VelocityRing ring) {
+    public static boolean writeDelta(long address, Matrix4f transform, VelocityRing ring) {
         VelocityHistoryHolder holder = owner;
         Object key = renderer;
         if (!following || holder == null || key == null || failed) {
-            return;
+            return false;
         }
         Matrix4fc modelView;
         try {
             if (!ImmediateState.isRenderingLevel || ShadowRenderingState.areShadowsCurrentlyBeingRendered() || HandRenderer.INSTANCE.isActive()
                     || !IrisApi.getInstance().isShaderPackInUse()) {
-                return;
+                return false;
             }
             modelView = CapturedRenderingState.INSTANCE.getGbufferModelView();
         } catch (LinkageError e) {
             // The check at startup (VelocityLinkage) should have kept the mod from getting here.
             failed = true;
             ArVelocity.LOGGER.error("ar_velocity: no motion vectors from now on; the installed Iris does not have what this build was made for: {}", e.toString());
-            return;
+            return false;
         }
         if (modelView == null) {
-            return;
+            return false;
         }
         // Iris keeps a reference to the live matrix of the frame; the product is a copy.
         Matrix4f now = modelToView.set(modelView).mul(transform);
         if (!now.isFinite()) {
-            return;
+            return false;
         }
         long cycles = VelocityHistory.cycles();
         long refused = VelocityHistory.refused();
@@ -477,5 +525,6 @@ public final class VelocityContext {
                     + "for this owner the renderer is held to the rules for several draws from now on (reported once)", key.getClass().getName(),
                     holder.getClass().getName());
         }
+        return previous != null;
     }
 }

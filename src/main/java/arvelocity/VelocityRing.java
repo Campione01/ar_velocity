@@ -34,6 +34,11 @@ public interface VelocityRing {
     /** True from the start of the compute phase of a cycle to its end when one of its builders writes velocities. */
     boolean arvelocity$writesVelocities();
 
+    /** Per-draw state of an AR set. History-only rings have no vertex array. */
+    default ArDraw arvelocity$draw(Object shader) {
+        return null;
+    }
+
     /**
      * A number for the entry of the per-draw transform buffer that is at this address now, to find the entry
      * again with; negative when there is no such entry. The address itself does not last: the buffer is mapped

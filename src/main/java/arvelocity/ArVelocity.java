@@ -34,6 +34,10 @@ public final class ArVelocity {
     public ArVelocity() {
         if (Boolean.getBoolean(DISABLE_PROPERTY)) {
             LOGGER.info("ar_velocity: switched off by -D{}=true, nothing is changed", DISABLE_PROPERTY);
+        } else if (ArVelocityMixinPlugin.velocityReady) {
+            VelocityMacro.install(ArVelocity.class.getClassLoader(), LOGGER::info, LOGGER::warn);
+        } else {
+            LOGGER.info("ar_velocity: macro skipped because attribute or velocity is unavailable");
         }
     }
 }

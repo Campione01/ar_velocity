@@ -4,16 +4,22 @@ license = "GPL-3.0"
 
 [[mods]]
 modId = "ar_velocity"
-version = "0.1.7"
+version = "0.1.11"
 displayName = "AR Velocity"
 credits = "187J3X1-114514, author of Super Resolution and of the original Iris velocity extension; Argon4W, author of Accelerated Rendering (MIT License), two of whose Iris entity compute shaders are modified here"
 description = '''
 Adds the per-vertex motion vector attribute at_velocity to what Accelerated Rendering draws through its
 compute shaders with an Iris shader pack that reads it: entities, block entities and the items they carry.
+Also covers CPU entity meshes and CPU particles in the current Iris pipeline when their shaders
+read at_velocity at location 9. Enable ten-second coverage summaries with -Darvelocity.coverage=true.
+Optional MotionVectors API v1 integration handles AsyncParticles OpenGL GPU quads, including
+ParticleStorm and same-particle transitions between CPU and GPU. It is loaded only for a particle reader.
 No vertex format is changed: the motion vectors live in a buffer of their own that is attached to vertex
 attribute 9. With a shader pack that does not read the attribute Accelerated Rendering is left as it is.
+When Super Resolution leaves SR_IRIS_EXT_VELOCITY undefined, the optional macro listener supplies it
+through irisapi if both the attribute and velocity hooks are available. It never defines SR_IRIS_EXT_ENABLED.
 Client only. Needs Iris 1.8 or newer and Accelerated Rendering 1.0.14 or newer. At startup it checks the places in them and in
-the game it hooks into (listed in META-INF/hooks/ar_velocity.json): when all are there it works silently; when one
+the game it hooks into (listed in META-INF/hooks/ar_velocity.json): when one
 is gone, only the part that needs it stays off, with one WARN line per missing place ("hook unavailable"), and the
 game starts as usual. Start with -Darvelocity.disable=true to switch it off.
 '''

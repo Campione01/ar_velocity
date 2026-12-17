@@ -37,13 +37,12 @@ import java.nio.ByteBuffer;
  * the two of Accelerated Rendering that write Iris entity vertices, also write three floats per vertex into
  * a separate buffer, at the index of the vertex in the shared vertex buffer, and that buffer feeds one more
  * attribute of the vertex array Accelerated Rendering draws with. They run in the place of its own two while
- * a shader pack program reads the attribute (VelocityAttribute, VelocityPrograms). Everything that does not
- * go through them leaves the attribute array disabled and reads the constant (0, 0, 0).
+ * a main-view entity shader reads the attribute. ArDraw enables the array only for its actual reader.
  */
 public final class VelocitySidecar {
     public static final String ATTRIBUTE_NAME = "at_velocity";
 
-    /** Attribute location, and index of the vertex buffer binding that feeds it. The entity format uses 0..8. */
+    /** Attribute location. CpuBinding chooses an unshared buffer binding for the duration of a draw. */
     public static final int ATTRIBUTE = 9;
 
     /** Shader storage binding of the velocity buffer in the two writer programs; they use no other free one. */
@@ -54,9 +53,6 @@ public final class VelocitySidecar {
 
     // The compute shaders of this mod are those of Accelerated Rendering 1.0.14, whose entity vertex has this size.
     private static final int VERTEX_SIZE = 56;
-
-    // GL_VERTEX_BINDING_STRIDE of a binding point of a new vertex array (OpenGL 4.6, table 23.4).
-    private static final int DEFAULT_STRIDE = 16;
 
     private static volatile Boolean supported;
 
@@ -224,25 +220,5 @@ public final class VelocitySidecar {
     /** Fills the whole buffer with zeros: "no data" for every vertex. No binding point is touched. */
     public static void clear(int buffer) {
         GL45C.glClearNamedBufferData(buffer, GL30C.GL_R32F, GL11C.GL_RED, GL11C.GL_FLOAT, (ByteBuffer) null);
-    }
-
-    /**
-     * Makes the buffer the source of attribute 9 of a vertex array (three floats, 12 bytes apart, from byte
-     * 0). For buffer 0 the attribute is put back to what it is in a vertex array nobody has touched: array
-     * off, no buffer, the format and the stride OpenGL starts with. Accelerated Rendering never sets this
-     * attribute, so that is the state it left it in. Direct state access: no binding point of the context is
-     * touched, in particular not GL_ARRAY_BUFFER and not the bound vertex array.
-     */
-    public static void attach(int vertexArray, int buffer) {
-        if (buffer != 0) {
-            GL45C.glVertexArrayVertexBuffer(vertexArray, ATTRIBUTE, buffer, 0L, VELOCITY_SIZE);
-            GL45C.glVertexArrayAttribFormat(vertexArray, ATTRIBUTE, 3, GL11C.GL_FLOAT, false, 0);
-            GL45C.glVertexArrayAttribBinding(vertexArray, ATTRIBUTE, ATTRIBUTE);
-            GL45C.glEnableVertexArrayAttrib(vertexArray, ATTRIBUTE);
-        } else {
-            GL45C.glDisableVertexArrayAttrib(vertexArray, ATTRIBUTE);
-            GL45C.glVertexArrayAttribFormat(vertexArray, ATTRIBUTE, 4, GL11C.GL_FLOAT, false, 0);
-            GL45C.glVertexArrayVertexBuffer(vertexArray, ATTRIBUTE, 0, 0L, DEFAULT_STRIDE);
-        }
     }
 }

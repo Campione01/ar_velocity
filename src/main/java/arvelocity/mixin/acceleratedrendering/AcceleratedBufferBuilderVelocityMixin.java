@@ -19,6 +19,7 @@
 
 package arvelocity.mixin.acceleratedrendering;
 
+import arvelocity.Coverage;
 import arvelocity.VelocityContext;
 import arvelocity.VelocityDeltas;
 import arvelocity.VelocityRing;
@@ -70,13 +71,20 @@ public abstract class AcceleratedBufferBuilderVelocityMixin implements VelocityW
     @Inject(method = "beginTransform(Lorg/joml/Matrix4f;Lorg/joml/Matrix3f;)V", at = @At("TAIL"))
     private void arvelocity$appendDelta(Matrix4f transform, Matrix3f normal, CallbackInfo ci) {
         if (!this.arvelocity$writesVelocities()) {
+            if (Coverage.arEnabled() && this instanceof Coverage.Source source && RenderSystem.isOnRenderThread()) {
+                Coverage.transform(source, this.buffer, -1L, this.layout.getSize());
+            }
             return;
         }
         long address = this.buffer.reserveSharing();
         this.buffer.getSharing();
         VelocityDeltas.clear(address);
         if (RenderSystem.isOnRenderThread()) {
-            VelocityContext.writeDelta(address, transform, (VelocityRing) this.buffer);
+            VelocityRing ring = (VelocityRing) this.buffer;
+            boolean paired = VelocityContext.writeDelta(address, transform, ring);
+            if (Coverage.arEnabled() && this instanceof Coverage.Source source) {
+                Coverage.transform(source, ring, paired ? ring.arvelocity$entry(address) : -1L, this.layout.getSize());
+            }
         }
     }
 
@@ -87,12 +95,18 @@ public abstract class AcceleratedBufferBuilderVelocityMixin implements VelocityW
         if (this.arvelocity$writesVelocities() && RenderSystem.isOnRenderThread()) {
             VelocityContext.pushRenderer(renderer, context);
         }
+        if (Coverage.arEnabled() && this instanceof Coverage.Source source && RenderSystem.isOnRenderThread()) {
+            Coverage.enter(source, renderer, this.layout.getSize());
+        }
     }
 
     @Inject(method = "doRender(Lcom/github/argon4w/acceleratedrendering/core/buffers/accelerated/renderers/IAcceleratedRenderer;Ljava/lang/Object;Lorg/joml/Matrix4f;Lorg/joml/Matrix3f;III)V", at = @At("RETURN"))
     private void arvelocity$leaveRenderer(CallbackInfo ci) {
         if (this.arvelocity$writesVelocities() && RenderSystem.isOnRenderThread()) {
             VelocityContext.popRenderer();
+        }
+        if (Coverage.arEnabled() && this instanceof Coverage.Source source && RenderSystem.isOnRenderThread()) {
+            Coverage.leave(source);
         }
     }
 }

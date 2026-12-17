@@ -56,6 +56,21 @@ public final class VelocityLinkage {
     public static final String MINECRAFT = "minecraft";
 
     public static final String ATTRIBUTE = "attribute";
+    public static final String FRAME = "frame";
+    public static final String CPU_READERS = "pipeline-readers";
+    public static final String ENTITY_KEYS = "entity-readers";
+    public static final String CPU_ITEMS = "cpu-items";
+    public static final String CPU_PARTS = "cpu-parts";
+    public static final String LIFETIME = "view-lifetime";
+    public static final String PARTICLE_KEYS = "particle-readers";
+    public static final String AP_GPU = "ap-gpu";
+    public static final String CPU_UPLOAD = "cpu-upload";
+    public static final String CPU_ENTITY = "cpu-entity";
+    public static final String PARTICLE_LAYOUT = "particle-layout";
+    public static final String CPU_STORM = "cpu-storm";
+    public static final String CPU_PARTICLE = "cpu-particle";
+    public static final String MACRO_LOG = "macro-log";
+    public static final String COVERAGE = "coverage";
     public static final String VELOCITY = "velocity";
     public static final String ENTITY_OWNER = "entity-owner";
     public static final String BLOCK_ENTITY_OWNER = "block-entity-owner";
@@ -112,8 +127,14 @@ public final class VelocityLinkage {
     public record Result(List<String> warnings, Set<String> applied, Map<String, String> backedOff, int hooks, int unavailable) {
         public String summary() {
             StringBuilder line = new StringBuilder("ar_velocity: hook check: ");
-            line.append(unavailable == 0 ? "all " + hooks + " hooks present" : unavailable + " of " + hooks + " hooks unavailable");
-            line.append("; branches applied: ").append(applied.isEmpty() ? "none" : String.join(", ", applied));
+            line.append(unavailable == 0 ? "all " + hooks + " static hooks present" : unavailable + " of " + hooks + " hooks unavailable");
+            // Only the transformed class can certify a particle call site.
+            List<String> checked = new ArrayList<>(applied);
+            boolean pending = checked.remove(CPU_PARTICLE);
+            boolean optional = checked.remove(CPU_STORM);
+            line.append("; preflight eligible: ").append(checked.isEmpty() ? "none" : String.join(", ", checked));
+            if (pending) line.append("; awaiting postApply: ").append(CPU_PARTICLE);
+            if (optional) line.append("; optional postApply: ").append(CPU_STORM);
             if (!backedOff.isEmpty()) {
                 List<String> off = new ArrayList<>();
                 backedOff.forEach((branch, why) -> off.add(branch + " (" + why + ")"));
@@ -161,12 +182,29 @@ public final class VelocityLinkage {
 
     private static final List<Branch> BRANCHES = List.of(
             new Branch(ATTRIBUTE, null, List.of("vanilla.ShaderInstanceVelocityMixin")),
-            new Branch(VELOCITY, ATTRIBUTE, List.of("acceleratedrendering.AcceleratedBufferBuilderVelocityMixin", "acceleratedrendering.LoadComputeShaderEventMixin",
+            new Branch(FRAME, ATTRIBUTE, List.of("vanilla.GameRendererFrameMixin", "vanilla.LevelRendererFrameMixin", "vanilla.VelocityHistoryHolderMixin")),
+            new Branch(CPU_READERS, FRAME, List.of()),
+            new Branch(ENTITY_KEYS, CPU_READERS, List.of()),
+            new Branch(LIFETIME, CPU_READERS, List.of("vanilla.CpuCloseMixin")),
+            new Branch(PARTICLE_KEYS, LIFETIME, List.of()),
+            new Branch(AP_GPU, PARTICLE_KEYS, List.of()),
+            new Branch(CPU_UPLOAD, LIFETIME, List.of("vanilla.CpuBuilderMixin", "vanilla.CpuVertexBufferMixin")),
+            new Branch(CPU_ENTITY, CPU_UPLOAD, List.of("vanilla.CpuEntityMixin", "vanilla.CpuLayerAccessor")),
+            new Branch("cpu-fishing-face", CPU_ENTITY, List.of("vanilla.CpuFishingHookFaceMixin")),
+            new Branch("cpu-orb-face", CPU_ENTITY, List.of("vanilla.CpuExperienceOrbFaceMixin")),
+            new Branch("cpu-dragon-face", CPU_ENTITY, List.of("vanilla.CpuDragonFireballFaceMixin")),
+            new Branch(CPU_ITEMS, CPU_ENTITY, List.of("vanilla.CpuItemMixin")),
+            new Branch(CPU_PARTS, CPU_ENTITY, List.of("vanilla.CpuPartMixin")),
+            new Branch(PARTICLE_LAYOUT, CPU_UPLOAD, List.of()),
+            new Branch(CPU_PARTICLE, PARTICLE_LAYOUT, List.of("vanilla.CpuParticleMixin")),
+            new Branch(CPU_STORM, PARTICLE_LAYOUT, List.of("vanilla.CpuStormMixin")),
+            new Branch(VELOCITY, ENTITY_KEYS, List.of("acceleratedrendering.ArDrawMixin", "acceleratedrendering.AcceleratedBufferBuilderVelocityMixin", "acceleratedrendering.LoadComputeShaderEventMixin",
                     "acceleratedrendering.MeshUploadingProgramDispatcherVelocityMixin", "acceleratedrendering.RingBuffersVelocityMixin",
-                    "acceleratedrendering.TransformProgramDispatcherVelocityMixin", "acceleratedrendering.VertexArrayAccessor", "vanilla.GameRendererFrameMixin",
-                    "vanilla.LevelRendererFrameMixin", "vanilla.VelocityHistoryHolderMixin")),
-            new Branch(ENTITY_OWNER, VELOCITY, List.of("vanilla.EntityRenderDispatcherOwnerMixin")),
-            new Branch(BLOCK_ENTITY_OWNER, VELOCITY, List.of("vanilla.BlockEntityRenderDispatcherOwnerMixin")),
+                    "acceleratedrendering.TransformProgramDispatcherVelocityMixin", "acceleratedrendering.VertexArrayAccessor")),
+            new Branch(MACRO_LOG, VELOCITY, List.of("iris.MacroLoadMixin")),
+            new Branch(COVERAGE, VELOCITY, List.of("acceleratedrendering.CoverageBuilderMixin")),
+            new Branch(ENTITY_OWNER, FRAME, List.of("vanilla.EntityRenderDispatcherOwnerMixin")),
+            new Branch(BLOCK_ENTITY_OWNER, FRAME, List.of("vanilla.BlockEntityRenderDispatcherOwnerMixin")),
             new Branch(DECORATED_RENDERERS, VELOCITY, List.of("acceleratedrendering.DecoratedRendererAccessor", "acceleratedrendering.SheetedDecalTextureRendererAccessor")),
             new Branch(ITEM_STACKS, BLOCK_ENTITY_OWNER, List.of("acceleratedrendering.ItemLayerColorsAccessor")));
 
@@ -180,14 +218,17 @@ public final class VelocityLinkage {
                 List.of(invoke("com/mojang/blaze3d/shaders/ProgramManager", "linkShader", "(Lcom/mojang/blaze3d/shaders/Shader;)V")), List.of());
         mixin(ATTRIBUTE, "net/minecraft/client/renderer/ShaderInstance", "close", "()V", List.of(), List.of());
 
-        // velocity: the frame of the game, and what is drawn by whom
-        mixin(VELOCITY, "net/minecraft/client/renderer/GameRenderer", "render", "(" + DELTA_TRACKER + "Z)V",
+        // A missing log boundary must never prevent registration on SR's event bus.
+        mixin(MACRO_LOG, I + "Iris", "loadExternalShaderpack", "(Ljava/lang/String;)Z", List.of(), List.of());
+
+        // frame: the frame of the game, and what is drawn by whom
+        mixin(FRAME, "net/minecraft/client/renderer/GameRenderer", "render", "(" + DELTA_TRACKER + "Z)V",
                 List.of(invoke("net/minecraft/client/renderer/GameRenderer", "renderLevel", "(" + DELTA_TRACKER + ")V")), List.of());
-        mixin(VELOCITY, "net/minecraft/client/renderer/GameRenderer", "renderLevel", "(" + DELTA_TRACKER + ")V",
+        mixin(FRAME, "net/minecraft/client/renderer/GameRenderer", "renderLevel", "(" + DELTA_TRACKER + ")V",
                 List.of(invoke("net/minecraft/client/renderer/LevelRenderer", "renderLevel", LEVEL_RENDER)), List.of());
-        mixin(VELOCITY, "net/minecraft/client/renderer/LevelRenderer", "renderLevel", LEVEL_RENDER, List.of(), List.of());
-        mixin(VELOCITY, "net/minecraft/world/entity/Entity", "", "", List.of(), List.of());
-        mixin(VELOCITY, "net/minecraft/world/level/block/entity/BlockEntity", "", "", List.of(), List.of());
+        mixin(FRAME, "net/minecraft/client/renderer/LevelRenderer", "renderLevel", LEVEL_RENDER, List.of(), List.of());
+        mixin(FRAME, "net/minecraft/world/entity/Entity", "", "", List.of(), List.of());
+        mixin(FRAME, "net/minecraft/world/level/block/entity/BlockEntity", "", "", List.of(), List.of());
 
         // velocity: the compute path of Accelerated Rendering
         mixin(VELOCITY, BUILDER, "", "", List.of(), List.of(field(BUILDER, "buffer", "L" + BUFFERS + ";"), field(BUILDER, "layout", "L" + LAYOUT + ";")));
@@ -212,10 +253,10 @@ public final class VelocityLinkage {
         mixin(VELOCITY, A + "core/backends/VertexArray", "", "", List.of(), List.of(field(A + "core/backends/VertexArray", "vaoHandle", "I")));
 
         // velocity: what the code of the mod calls in Iris
-        api(VELOCITY, I + "vertices/ImmediateState", new Member("field", I + "vertices/ImmediateState", "isRenderingLevel", "Z", STATIC));
-        api(VELOCITY, I + "shadows/ShadowRenderingState", new Member("method", I + "shadows/ShadowRenderingState", "areShadowsCurrentlyBeingRendered", "()Z", STATIC));
-        api(VELOCITY, HAND_RENDERER, new Member("field", HAND_RENDERER, "INSTANCE", "L" + HAND_RENDERER + ";", STATIC), method(HAND_RENDERER, "isActive", "()Z"));
-        api(VELOCITY, IRIS_API, new Member("method", IRIS_API, "getInstance", "()L" + IRIS_API + ";", STATIC), method(IRIS_API, "isShaderPackInUse", "()Z"));
+        api(FRAME, I + "vertices/ImmediateState", new Member("field", I + "vertices/ImmediateState", "isRenderingLevel", "Z", STATIC));
+        api(FRAME, I + "shadows/ShadowRenderingState", new Member("method", I + "shadows/ShadowRenderingState", "areShadowsCurrentlyBeingRendered", "()Z", STATIC));
+        api(FRAME, HAND_RENDERER, new Member("field", HAND_RENDERER, "INSTANCE", "L" + HAND_RENDERER + ";", STATIC), method(HAND_RENDERER, "isActive", "()Z"));
+        api(FRAME, IRIS_API, new Member("method", IRIS_API, "getInstance", "()L" + IRIS_API + ";", STATIC), method(IRIS_API, "isShaderPackInUse", "()Z"));
         api(VELOCITY, CAPTURED_STATE, new Member("field", CAPTURED_STATE, "INSTANCE", "L" + CAPTURED_STATE + ";", STATIC),
                 method(CAPTURED_STATE, "getGbufferModelView", "()Lorg/joml/Matrix4fc;"));
         api(VELOCITY, I + "vertices/IrisVertexFormats", new Member("field", I + "vertices/IrisVertexFormats", "ENTITY", "Lcom/mojang/blaze3d/vertex/VertexFormat;", STATIC));
@@ -239,7 +280,7 @@ public final class VelocityLinkage {
         api(VELOCITY, A + "core/buffers/accelerated/pools/StagingBufferPool",
                 method(A + "core/buffers/accelerated/pools/StagingBufferPool", "getBuffer", "()L" + MUTABLE_BUFFER + ";"));
         api(VELOCITY, MUTABLE_BUFFER, method(MUTABLE_BUFFER, "<init>", "(JI)V"), method(MUTABLE_BUFFER, "getSize", "()J"), method(MUTABLE_BUFFER, "getBufferHandle", "()I"),
-                method(MUTABLE_BUFFER, "resizeTo", "(J)V"), method(MUTABLE_BUFFER, "isResized", "()Z"), method(MUTABLE_BUFFER, "mark", "()V"),
+                method(MUTABLE_BUFFER, "resizeTo", "(J)V"), 
                 method(MUTABLE_BUFFER, "delete", "()V"));
 
         // velocity: the two compute shaders of Accelerated Rendering the two of this mod are made from
@@ -247,6 +288,25 @@ public final class VelocityLinkage {
                 "e4b4eeace229c903d0c02634a987a6f780744fbaa324725192e91a36b3274ecf", List.of(), List.of()));
         HOOKS.add(new Hook(VELOCITY, AR, "resource", AR, "assets/acceleratedrendering/shaders/compat/uploading/iris_entity_mesh_uploading_shader.compute",
                 "64a14941f81478f739c41b119b51ad3fdbae8d8621c6db159cc55360ce7f5952", List.of(), List.of()));
+
+        String context = A + "core/buffers/accelerated/draw/pools/IDrawContextPool$IDrawContext";
+        String source = A + "core/buffers/accelerated/AcceleratedBufferSource";
+        String draw = "(Lcom/mojang/blaze3d/vertex/VertexFormat$Mode;)V";
+        String layers = "(L" + A + "core/buffers/accelerated/layers/LayerDrawType;)V";
+        mixin(VELOCITY, source, "", "", List.of(), List.of());
+        site(VELOCITY, source, "drawBuffers", layers, invoke(BUFFERS, "bindDrawBuffers", "()V"),
+                invoke("com/mojang/blaze3d/systems/RenderSystem", "getShader", "()Lnet/minecraft/client/renderer/ShaderInstance;"),
+                invoke("net/minecraft/client/renderer/ShaderInstance", "apply", "()V"), invoke(context, "drawElements", draw));
+        api(VELOCITY, context, method(context, "drawElements", draw));
+        api(VELOCITY, BUILDER, method(BUILDER, "getBuffer", "()L" + BUFFERS + ";"));
+        cpuHooks();
+
+        Anchor reset = new Anchor("FIELD", BUILDER, "activeSharing", "I");
+        mixin(COVERAGE, BUILDER, "endTransform", "()V", List.of(), List.of());
+        mixin(COVERAGE, BUILDER, "addVertex", "(FFF)Lcom/mojang/blaze3d/vertex/VertexConsumer;", List.of(reset), List.of());
+        mixin(COVERAGE, BUILDER, "addVertex", "(FFFIFFIIFFF)V", List.of(reset), List.of());
+        api(COVERAGE, BUILDER, method(BUILDER, "getVertexCount", "()I"), method(BUILDER, "getMeshVertexCount", "()I"),
+                method(BUILDER, "getRenderType", "()Lnet/minecraft/client/renderer/RenderType;"));
 
         // entity-owner, block-entity-owner: who is drawn
         mixin(ENTITY_OWNER, "net/minecraft/client/renderer/entity/EntityRenderDispatcher", "render",
@@ -264,6 +324,85 @@ public final class VelocityLinkage {
         String colors = A + "features/items/colors/ItemLayerColors";
         mixin(ITEM_STACKS, colors, "", "", List.of(), List.of(field(colors, "itemStack", "Lnet/minecraft/world/item/ItemStack;")));
         api(ITEM_STACKS, ITEM_CONTEXT, method(ITEM_CONTEXT, "layerColors", "()L" + A + "features/items/colors/ILayerColors;"));
+    }
+
+    // Instruction sites checked before applying the bytecode edits / using a captured local.
+    private static void site(String branch, String owner, String method, String desc, Anchor... anchors) {
+        HOOKS.add(new Hook(branch, host(owner), "attribute", owner, method, desc, List.of(anchors), List.of()));
+    }
+
+    private static void cpuHooks() {
+        String pipe = I + "pipeline/";
+        String manager = pipe + "PipelineManager";
+        String shaders = pipe + "ShaderRenderingPipeline";
+        String map = pipe + "programs/ShaderMap";
+        String key = pipe + "programs/ShaderKey";
+        api(CPU_READERS, I + "Iris", new Member("method", I + "Iris", "getPipelineManager", "()L" + manager + ";", STATIC));
+        api(CPU_READERS, manager, method(manager, "getPipelineNullable", "()L" + pipe + "WorldRenderingPipeline;"));
+        api(CPU_READERS, shaders, method(shaders, "getShaderMap", "()L" + map + ";"));
+        api(CPU_READERS, map, method(map, "getShader", "(L" + key + ";)Lnet/minecraft/client/renderer/ShaderInstance;"));
+        for (String name : List.of("ENTITIES_CUTOUT_DIFFUSE", "ENTITIES_TRANSLUCENT", "ENTITIES_SOLID_DIFFUSE", "ENTITIES_SOLID",
+                "ENTITIES_CUTOUT", "ENTITIES_ALPHA", "ENTITIES_EYES", "ENTITIES_EYES_TRANS", "BLOCK_ENTITY", "BLOCK_ENTITY_DIFFUSE", "BE_TRANSLUCENT")) {
+            api(ENTITY_KEYS, key, new Member("field", key, name, "L" + key + ";", STATIC));
+        }
+        for (String name : List.of("PARTICLES", "PARTICLES_TRANS")) {
+            api(PARTICLE_KEYS, key, new Member("field", key, name, "L" + key + ";", STATIC));
+        }
+
+        String system = "com/mojang/blaze3d/systems/RenderSystem";
+        api(AP_GPU, system, new Member("method", system, "getModelViewMatrix", "()Lorg/joml/Matrix4f;", STATIC));
+        String v = "com/mojang/blaze3d/vertex/";
+        String bb = v + "BufferBuilder";
+        String vb = v + "VertexBuffer";
+        String vf = v + "VertexFormat";
+        String mesh = v + "MeshData";
+        String state = mesh + "$DrawState";
+        String c = "net/minecraft/client/";
+        mixin(CPU_UPLOAD, bb, "", "", List.of(), List.of(field(bb, "vertices", "I"), field(bb, "format", "L" + vf + ";"),
+                field(bb, "mode", "L" + vf + "$Mode;")));
+        site(CPU_ENTITY, bb, "beginVertex", "()J", new Anchor("FIELD", bb, "vertices", "I"));
+        mixin(CPU_UPLOAD, bb, "build", "()L" + mesh + ";", List.of(), List.of());
+        mixin(CPU_UPLOAD, vb, "", "", List.of(), List.of(field(vb, "arrayObjectId", "I")));
+        site(CPU_UPLOAD, vb, "upload", "(L" + mesh + ";)V", invoke(vb, "isInvalid", "()Z"));
+        api(CPU_UPLOAD, vb, method(vb, "isInvalid", "()Z"));
+        mixin(CPU_UPLOAD, vb, "close", "()V", List.of(), List.of());
+        site(CPU_UPLOAD, vb, "_drawWithShader", "(Lorg/joml/Matrix4f;Lorg/joml/Matrix4f;L" + c + "renderer/ShaderInstance;)V",
+                invoke(vb, "draw", "()V"));
+        mixin(LIFETIME, c + "renderer/GameRenderer", "close", "()V", List.of(), List.of());
+        mixin(LIFETIME, c + "renderer/GameRenderer", "resetData", "()V", List.of(), List.of());
+        api(CPU_UPLOAD, mesh, method(mesh, "drawState", "()L" + state + ";"), method(mesh, "vertexBuffer", "()Ljava/nio/ByteBuffer;"));
+        api(CPU_UPLOAD, state, method(state, "format", "()L" + vf + ";"), method(state, "vertexCount", "()I"));
+        api(CPU_UPLOAD, vf, method(vf, "getVertexSize", "()I"), method(vf, "getElementAttributeNames", "()Ljava/util/List;"));
+        mixin(CPU_ENTITY, c + "renderer/RenderType", "draw", "(L" + mesh + ";)V", List.of(), List.of());
+        String shard = c + "renderer/RenderStateShard";
+        mixin(CPU_ENTITY, shard, "", "", List.of(), List.of(field(shard, "name", "Ljava/lang/String;")));
+        String part = c + "model/geom/ModelPart";
+        String compile = "(L" + v + "PoseStack$Pose;L" + v + "VertexConsumer;III)V";
+        mixin(CPU_PARTS, part, "", "", List.of(), List.of());
+        site(CPU_PARTS, part, "render", "(L" + v + "PoseStack;L" + v + "VertexConsumer;III)V", invoke(part, "compile", compile));
+        mixin("cpu-fishing-face", "net/minecraft/client/renderer/entity/FishingHookRenderer", "render",
+                "(Lnet/minecraft/world/entity/projectile/FishingHook;FFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;I)V",
+                List.of(invoke("net/minecraft/client/renderer/entity/FishingHookRenderer", "vertex", "(Lcom/mojang/blaze3d/vertex/VertexConsumer;Lcom/mojang/blaze3d/vertex/PoseStack$Pose;IFIII)V")), List.of());
+        mixin("cpu-orb-face", "net/minecraft/client/renderer/entity/ExperienceOrbRenderer", "render",
+                "(Lnet/minecraft/world/entity/ExperienceOrb;FFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;I)V",
+                List.of(invoke("net/minecraft/client/renderer/entity/ExperienceOrbRenderer", "vertex", "(Lcom/mojang/blaze3d/vertex/VertexConsumer;Lcom/mojang/blaze3d/vertex/PoseStack$Pose;FFIIIFFI)V")), List.of());
+        mixin("cpu-dragon-face", "net/minecraft/client/renderer/entity/DragonFireballRenderer", "render",
+                "(Lnet/minecraft/world/entity/projectile/DragonFireball;FFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;I)V",
+                List.of(invoke("net/minecraft/client/renderer/entity/DragonFireballRenderer", "vertex", "(Lcom/mojang/blaze3d/vertex/VertexConsumer;Lcom/mojang/blaze3d/vertex/PoseStack$Pose;IFIII)V")), List.of());
+        String items = c + "renderer/entity/ItemRenderer";
+        mixin(CPU_ITEMS, items, "render", "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemDisplayContext;ZL"
+                + v + "PoseStack;L" + c + "renderer/MultiBufferSource;IIL" + c + "resources/model/BakedModel;)V", List.of(), List.of());
+        String block = "net/minecraft/world/level/block/entity/BlockEntity";
+        String pos = "net/minecraft/core/BlockPos";
+        api(CPU_ENTITY, block, method(block, "getBlockPos", "()L" + pos + ";"));
+        api(CPU_ENTITY, pos, method(pos, "getX", "()I"), method(pos, "getY", "()I"), method(pos, "getZ", "()I"));
+        String defaults = v + "DefaultVertexFormat";
+        api(PARTICLE_LAYOUT, defaults, new Member("field", defaults, "PARTICLE", "L" + vf + ";", STATIC));
+        api(PARTICLE_LAYOUT, c + "particle/Particle", method(c + "particle/Particle", "getRenderType", "()L" + c + "particle/ParticleRenderType;"));
+        mixin(CPU_PARTICLE, c + "particle/ParticleEngine", "", "", List.of(), List.of());
+        site(CPU_PARTICLE, c + "particle/ParticleEngine", "render",
+                "(Lnet/minecraft/client/renderer/LightTexture;Lnet/minecraft/client/Camera;FLnet/minecraft/client/renderer/culling/Frustum;Ljava/util/function/Predicate;)V",
+                invoke(c + "particle/Particle", "render", "(L" + v + "VertexConsumer;L" + c + "Camera;F)V"));
     }
 
     private VelocityLinkage() {
@@ -297,6 +436,25 @@ public final class VelocityLinkage {
         return List.copyOf(HOOKS);
     }
 
+    static final String API = "io/homo/irisapi/IrisAPI";
+    static final String EVENT = "io/homo/irisapi/MacroRegistrationEvent";
+    static final String CONFIG = "io/homo/superresolution/common/config/SuperResolutionConfig";
+    static final String ENABLED = "isIrisExtensionEnabledAtStartup";
+
+    // Optional hosts are checked on their merged target or at mod construction.
+    public static List<Hook> manifestHooks() {
+        List<Hook> all = new ArrayList<>(HOOKS);
+        all.add(new Hook(CPU_STORM, "particlestorm", "mixin", ParticleSite.STORM_MANAGER, "", "",
+                List.of(), List.of()));
+        all.add(new Hook("macro", "super_resolution", "api", API, "", "", List.of(), List.of(
+                new Member("field", API, "EVENT_BUS", "Lnet/neoforged/bus/api/IEventBus;", List.of("public", "static")))));
+        all.add(new Hook("macro", "super_resolution", "event", EVENT, "", "", List.of(), List.of(
+                new Member("method", EVENT, "registerMacro", "(Ljava/lang/String;Ljava/lang/String;)V", List.of("public", "!static")))));
+        all.add(new Hook("macro", "super_resolution", "api", CONFIG, "", "", List.of(), List.of(
+                new Member("method", CONFIG, ENABLED, "()Z", List.of("public", "static")))));
+        return List.copyOf(all);
+    }
+
     public static List<Branch> branches() {
         return BRANCHES;
     }
@@ -317,12 +475,21 @@ public final class VelocityLinkage {
     }
 
     /** Checks every hook; a branch is applied when all its hooks are there and the branch it needs is applied. */
-    public static Result check(Classes classes, Resources resources) throws Exception {
+    public static Result check(Classes classes, Resources resources) {
+        return check(classes, resources, null);
+    }
+
+    public static Result check(Classes classes, Resources resources, java.util.concurrent.Callable<String> particleOverride) {
         Set<String> warnings = new LinkedHashSet<>();
         Set<String> failed = new HashSet<>();
         int unavailable = 0;
         for (Hook hook : HOOKS) {
-            List<String> missing = missing(hook, classes, resources);
+            List<String> missing;
+            try {
+                missing = missing(hook, classes, resources);
+            } catch (Exception | LinkageError unreadable) {
+                missing = List.of("unreadable " + unreadable.getClass().getSimpleName());
+            }
             if (!missing.isEmpty()) {
                 unavailable++;
                 failed.add(hook.branch());
@@ -331,11 +498,28 @@ public final class VelocityLinkage {
                 }
             }
         }
+        if (particleOverride != null && !failed.contains(CPU_PARTICLE)) {
+            String reason;
+            try {
+                reason = particleOverride.call();
+            } catch (Exception | LinkageError unreadable) {
+                reason = "unreadable " + unreadable.getClass().getSimpleName();
+            }
+            if (reason != null) {
+                failed.add(CPU_PARTICLE);
+                unavailable++;
+                warnings.add("[" + ADDON + "] hook unavailable: " + CPU_PARTICLE + " -> " + ParticleSite.AP + "#render (" + reason + ")");
+            }
+        }
         Set<String> applied = new LinkedHashSet<>();
         Map<String, String> backedOff = new LinkedHashMap<>();
         for (Branch branch : BRANCHES) {
             if (failed.contains(branch.name())) {
                 backedOff.put(branch.name(), "hook unavailable");
+            } else if (PARTICLE_LAYOUT.equals(branch.name()) && !applied.contains(PARTICLE_KEYS)) {
+                backedOff.put(branch.name(), "needs " + PARTICLE_KEYS);
+            } else if (CPU_ENTITY.equals(branch.name()) && !applied.contains(ENTITY_KEYS)) {
+                backedOff.put(branch.name(), "needs " + ENTITY_KEYS);
             } else if (branch.requires() != null && !applied.contains(branch.requires())) {
                 backedOff.put(branch.name(), "needs " + branch.requires());
             } else {
@@ -371,9 +555,28 @@ public final class VelocityLinkage {
                 missing.add("method " + hook.owner() + "#" + hook.method() + " " + hook.desc());
             } else {
                 for (Anchor anchor : hook.anchors()) {
-                    if (!contains(method, anchor)) {
+                    // The same matcher handles direct invokes, merged redirects and operation bridges.
+                    boolean present = CPU_PARTICLE.equals(hook.branch()) && "attribute".equals(hook.kind())
+                            ? ParticleSite.present(owner) : contains(method, anchor);
+                    if (!present) {
                         missing.add(anchor.toString());
                     }
+                }
+                if (MACRO_LOG.equals(hook.branch()) && (method.access & Opcodes.ACC_STATIC) == 0)
+                    missing.add("expected static shader pack loader");
+                if (missing.isEmpty() && hook.branch().endsWith("-face")) {
+                    Anchor corner = hook.anchors().getFirst();
+                    int count = 0;
+                    for (AbstractInsnNode n : method.instructions) {
+                        if (n instanceof MethodInsnNode call && call.getOpcode() == Opcodes.INVOKESTATIC
+                                && corner.owner().equals(call.owner) && corner.name().equals(call.name)
+                                && corner.desc().equals(call.desc)) count++;
+                    }
+                    if (count != 4) missing.add("expected four ordered vertex calls");
+                }
+                if (missing.isEmpty() && hook.method().equals("drawBuffers") && hook.kind().equals("attribute")
+                        && DrawSites.locals(owner.name, method, hook.anchors()) == null) {
+                    missing.add("unproven Buffers or ShaderInstance local at drawElements");
                 }
             }
         }
@@ -397,6 +600,7 @@ public final class VelocityLinkage {
                 }
                 case "FIELD" -> {
                     if (insn instanceof FieldInsnNode access && access.owner.equals(anchor.owner()) && access.name.equals(anchor.name())
+                            && (!("activeSharing".equals(anchor.name()) || "vertices".equals(anchor.name())) || access.getOpcode() == Opcodes.PUTFIELD)
                             && access.desc.equals(anchor.desc())) {
                         return true;
                     }

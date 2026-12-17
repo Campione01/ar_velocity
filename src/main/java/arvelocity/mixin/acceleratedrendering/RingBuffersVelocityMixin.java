@@ -19,6 +19,9 @@
 
 package arvelocity.mixin.acceleratedrendering;
 
+import arvelocity.ArDraw;
+import arvelocity.Coverage;
+import arvelocity.CpuReaders;
 import arvelocity.VelocityAttribute;
 import arvelocity.VelocityDeltas;
 import arvelocity.VelocityPrograms;
@@ -76,17 +79,15 @@ public abstract class RingBuffersVelocityMixin implements VelocityRing {
     @Unique
     private MutableBuffer arvelocity$velocities;
 
-    // The current cycle: 0 = no builder has asked yet, 1 = its builders write velocities, 2 = they do not.
     @Unique
-    private int arvelocity$cycle;
+    private ArDraw arvelocity$drawState;
+
+    @Unique
+    private boolean arvelocity$skipCapture;
 
     // True when the compute dispatches of the current cycle write the velocity buffer.
     @Unique
     private boolean arvelocity$written;
-
-    // The buffer that feeds attribute 9 of this set's vertex array; 0 while the attribute array is off.
-    @Unique
-    private int arvelocity$attached;
 
     // Which cycle of the set is being filled, and whether its entries can still be changed: they are in mapped
     // memory, which the compute programs read once they have been given the buffer.
@@ -98,11 +99,27 @@ public abstract class RingBuffersVelocityMixin implements VelocityRing {
 
     @Override
     public boolean arvelocity$velocityCycle() {
-        int state = this.arvelocity$cycle;
-        if (state == 0) {
-            this.arvelocity$cycle = state = VelocityAttribute.hasReaders() && VelocityPrograms.available() ? 1 : 2;
+        if (this.arvelocity$skipCapture) return false;
+        if (this.arvelocity$drawState == null) {
+            if (!VelocityAttribute.hasReaders()) {
+                this.arvelocity$skipCapture = true;
+                return false;
+            }
+            this.arvelocity$drawState = new ArDraw();
         }
-        return state == 1;
+        return this.arvelocity$drawState.capture();
+    }
+
+    @Override
+    public ArDraw arvelocity$draw(Object shader) {
+        // A shader can first link after capture, even after the VAO bind. There is no data in that
+        // case, but the newly linked reader still needs a zero input for this draw.
+        if (this.arvelocity$drawState == null && CpuReaders.reads(shader)
+                && VelocitySidecar.isVelocityLayout(this.environment.getLayout())) {
+            this.arvelocity$drawState = new ArDraw();
+            this.arvelocity$drawState.prepare(((VertexArrayAccessor) this.vertexArray).arvelocity$vaoHandle(), 0);
+        }
+        return this.arvelocity$drawState;
     }
 
     @Override
@@ -126,6 +143,7 @@ public abstract class RingBuffersVelocityMixin implements VelocityRing {
     public void arvelocity$withdraw(long entry) {
         if (this.arvelocity$open(entry)) {
             VelocityDeltas.clear(this.sharingBuffer.addressAt(entry & 0xFFFFFFFFL));
+            if (Coverage.arEnabled()) Coverage.withdraw(this, entry);
         }
     }
 
@@ -134,7 +152,8 @@ public abstract class RingBuffersVelocityMixin implements VelocityRing {
     private void arvelocity$endCycle(CallbackInfo ci) {
         this.arvelocity$serial = (this.arvelocity$serial + 1) & Integer.MAX_VALUE;
         this.arvelocity$sealed = false;
-        this.arvelocity$cycle = 0;
+        if (this.arvelocity$drawState != null) this.arvelocity$drawState.reset();
+        this.arvelocity$skipCapture = false;
         this.arvelocity$written = false;
     }
 
@@ -143,28 +162,27 @@ public abstract class RingBuffersVelocityMixin implements VelocityRing {
     @Inject(method = "bindTransformBuffers()V", at = @At("TAIL"))
     private void arvelocity$bindVelocities(CallbackInfo ci) {
         this.arvelocity$sealed = true;
+        this.arvelocity$written = false;
         boolean writes = false;
         boolean otherPrograms = false;
-        // Every builder of the cycle is asked here, before any of its vertices is dispatched: the answer of
-        // one that has not been asked yet must not come after the buffer for it was left unbound.
+        // Decide for the entire set before either dispatcher can select a velocity program.
         for (AcceleratedBufferBuilder builder : this.builders.values()) {
-            if (builder instanceof VelocityWriter writer && writer.arvelocity$writesVelocities()) {
-                writes = true;
-                ProgramOverride override = builder.getProgramOverride();
-                if (override.overrideId() == 0) {
-                    // The pair of programs this mod has a velocity version of.
-                    VelocityPrograms.pair(override);
-                } else {
-                    // Any other pair comes from elsewhere and knows nothing of velocities.
-                    otherPrograms = true;
-                }
+            if (!(builder instanceof VelocityWriter writer) || !writer.arvelocity$writesVelocities()) {
+                otherPrograms = true;
+                continue;
             }
+            ProgramOverride override = builder.getProgramOverride();
+            if (override.overrideId() != 0) {
+                otherPrograms = true;
+                continue;
+            }
+            if (!writes && !this.arvelocity$drawState.canWrite()) return;
+            writes = true;
+            VelocityPrograms.pair(override);
         }
         // Without the programs of this mod the vertices of the cycle go through those of Accelerated Rendering,
         // which do not look at the delta entries the builders have left.
-        writes &= VelocityPrograms.available();
-        this.arvelocity$written = writes;
-        if (!writes) {
+        if (!writes || !VelocityPrograms.available()) {
             return;
         }
         long bytes = VelocitySidecar.bytesFor(this.vertexBuffer.getBuffer().getSize());
@@ -181,34 +199,29 @@ public abstract class RingBuffersVelocityMixin implements VelocityRing {
             VelocitySidecar.clear(velocities.getBufferHandle());
         }
         VelocitySidecar.bindOutput(velocities.getBufferHandle());
+        this.arvelocity$written = true;
     }
 
-    // The vertex array is bound here for the draws that follow; the base vertex of every draw is an index
-    // into the shared vertex buffer, and with it into the velocity buffer.
+    // A single bind can be followed by both reader and nonreader draws. Only publish the current
+    // handles here. ArDrawMixin brackets each draw after AR has selected and applied its shader.
     @Inject(method = "bindDrawBuffers()V", at = @At("TAIL"))
-    private void arvelocity$attachVelocities(CallbackInfo ci) {
+    private void arvelocity$prepareDraw(CallbackInfo ci) {
         MutableBuffer velocities = this.arvelocity$velocities;
-        if (velocities == null) {
+        boolean readers = VelocityAttribute.hasReaders();
+        if (velocities != null && (!readers || (!this.arvelocity$written && CpuReaders.active(CpuReaders.ENTITY) == 0))) {
+            velocities.delete();
+            this.arvelocity$velocities = velocities = null;
+            this.arvelocity$written = false;
+        }
+        if (!readers) this.arvelocity$drawState = null;
+        if (this.arvelocity$drawState == null) return;
+        if (!VelocitySidecar.isVelocityLayout(this.environment.getLayout())) {
+            this.arvelocity$drawState.prepare(0, 0);
             return;
         }
-        int wanted = this.arvelocity$written && VelocitySidecar.isVelocityLayout(this.environment.getLayout()) ? velocities.getBufferHandle() : 0;
-        boolean readers = VelocityAttribute.hasReaders();
-        if (!readers) {
-            // The last program that read velocities was deleted, possibly after this cycle began: what is
-            // left may have something else at the location.
-            wanted = 0;
-        }
-        // A resized buffer is a new buffer object, possibly under the name of an older one.
-        if (wanted != this.arvelocity$attached || (wanted != 0 && velocities.isResized())) {
-            VelocitySidecar.attach(((VertexArrayAccessor) this.vertexArray).arvelocity$vaoHandle(), wanted);
-            this.arvelocity$attached = wanted;
-            velocities.mark();
-        }
-        if (!readers) {
-            // Nothing of this mod stays on the set until a program reads velocities again.
-            velocities.delete();
-            this.arvelocity$velocities = null;
-        }
+        int vao = ((VertexArrayAccessor) this.vertexArray).arvelocity$vaoHandle();
+        int buffer = this.arvelocity$written && velocities != null ? velocities.getBufferHandle() : 0;
+        this.arvelocity$drawState.prepare(vao, buffer);
     }
 
     @Inject(method = "delete()V", at = @At("TAIL"))
@@ -217,9 +230,9 @@ public abstract class RingBuffersVelocityMixin implements VelocityRing {
             this.arvelocity$velocities.delete();
             this.arvelocity$velocities = null;
         }
-        this.arvelocity$cycle = 0;
+        this.arvelocity$drawState = null;
+        this.arvelocity$skipCapture = false;
         this.arvelocity$written = false;
-        this.arvelocity$attached = 0;
         // The mapping of the transform buffer is gone with it.
         this.arvelocity$serial = (this.arvelocity$serial + 1) & Integer.MAX_VALUE;
         this.arvelocity$sealed = true;

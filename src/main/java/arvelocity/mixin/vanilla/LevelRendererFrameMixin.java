@@ -56,7 +56,7 @@ public class LevelRendererFrameMixin {
     private void arvelocity$beginLevel(DeltaTracker deltaTracker, boolean renderBlockOutline, Camera camera, GameRenderer gameRenderer, LightTexture lightTexture,
                                        Matrix4f frustumMatrix, Matrix4f projectionMatrix, CallbackInfo ci) {
         Vec3 position = camera.getPosition();
-        VelocityContext.beginLevel(position.x, position.y, position.z);
+        VelocityContext.beginLevel(position.x, position.y, position.z, camera);
     }
 
     @Inject(method = "renderLevel(Lnet/minecraft/client/DeltaTracker;ZLnet/minecraft/client/Camera;Lnet/minecraft/client/renderer/GameRenderer;Lnet/minecraft/client/renderer/LightTexture;Lorg/joml/Matrix4f;Lorg/joml/Matrix4f;)V", at = @At("RETURN"))

@@ -4,15 +4,13 @@
     python build.py            compile and package out/ar_velocity-<version>.jar, print its listing
     python build.py --quiet    same, without the listing
 
-The jar holds META-INF/hooks/ar_velocity.json, the list of the places in Iris, Accelerated Rendering and the game the
-mod hooks into, which out/HOOKS.md shows in readable form. Both are written by tools/HooksManifest.java from the hook
-table in the classes just compiled (arvelocity.VelocityLinkage), the one the mod checks at startup: there is no second list.
+The jar contains META-INF/hooks/ar_velocity.json. tools/HooksManifest.java writes it and
+out/HOOKS.md from the compiled hook table. Optional hosts are checked when used.
 
-NeoForge 1.21.1 runs Mojang names, so the classes are used as compiled: no remapping, no refmap.
-Where the JDK and the jars to compile against are is read from build.local.json: build.example.json lists the
-entries, BUILDING.md says where each file comes from. Nothing outside this folder is written. Inputs are only
-read; the jars that are given by path, and the one nested in another jar, are copied into work/lib first, because
-the JDK tools cannot open a path with characters outside the platform code page.
+NeoForge 1.21.1 runs Mojang names. No remapping or refmap is needed.
+Copy build.example.json to build.json and set your paths as described in BUILDING.md.
+The build reads the inputs and keeps its own copies of the named jars under work/lib.
+The included MotionVectors v1 stub is compiled separately for javac only.
 """
 import hashlib
 import json
@@ -25,7 +23,7 @@ import zipfile
 from pathlib import Path
 
 MOD_ID = "ar_velocity"
-VERSION = "0.1.7"
+VERSION = "0.1.11"
 
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "src" / "main" / "java"
@@ -34,19 +32,25 @@ OUT = ROOT / "out"
 CLASSES = OUT / "classes"
 JAR = OUT / f"{MOD_ID}-{VERSION}.jar"
 LIB_CACHE = ROOT / "work" / "lib"
+STUB_SOURCE = ROOT / "stubs" / "pack" / "asynccompat" / "api" / "MotionVectors.java"
+STUB_CLASSES = ROOT / "work" / "stubs"
 GENERATED = OUT / "generated"
 HOOKS_JSON = GENERATED / "META-INF" / "hooks" / f"{MOD_ID}.json"
 HOOKS_MD = OUT / "HOOKS.md"
 HOOKS_TOOL = ROOT / "tools" / "HooksManifest.java"
 
-SETTINGS_FILE = ROOT / "build.local.json"
+SETTINGS_FILE = ROOT / "build.json"
+if not SETTINGS_FILE.is_file() and (ROOT / "build.local.json").is_file():
+    SETTINGS_FILE = ROOT / "build.local.json"  # Settings name used by earlier releases.
 SETTINGS_KEYS = ("jdk_home", "minecraft_libraries", "version_json", "neoforge_merged_jar", "neoforge_universal_jar",
                  "iris_jar", "accelerated_rendering_jar")
 MIXINEXTRAS_NESTED = r"META-INF/jarjar/mixinextras-neoforge-[\w.+-]+\.jar"
 
-# The two compute shaders as released. They keep the line endings of the Accelerated Rendering originals they are
-# modified copies of (CRLF, no newline at the end of the file), which a checkout must not change.
+# Check all three packaged kernels. The two adapted from Accelerated Rendering
+# retain the original CRLF line endings and have no final newline.
 SHADERS = {
+    "assets/ar_velocity/particle_motion.comp":
+        "2c1008448b8a10027a7188d50ce561126f1f7b2a73a27f38b8e08dc125a616b7",
     "assets/ar_velocity/shaders/compat/transform/iris_entity_vertex_transform_shader.compute":
         "af85fdcaff90442d1e1f1bcfd62ddeb93e5d9c19e8a389ca08744080e75fc75b",
     "assets/ar_velocity/shaders/compat/uploading/iris_entity_mesh_uploading_shader.compute":
@@ -55,7 +59,7 @@ SHADERS = {
 
 # The builds of the hosts this version was verified with, by the released file name and its sha256: records in the
 # hooks manifest, not a requirement, and not the jars this build compiles against.
-VERIFIED_DATE = "2026-12-03"
+VERIFIED_DATE = "2026-12-16"
 VERIFIED = [
     ("acceleratedrendering", "1.0.14-1.21.1-alpha", "acceleratedrendering-1.0.14-1.21.1-alpha.jar",
      "f567f7a88c241e5e4266ee1804bd89e31f4fd6faf31745ed14f4a0a0a0e199cc"),
@@ -67,6 +71,8 @@ VERIFIED = [
      "f7282fb0d1cb140cf055a71a0d9a9370c765429c110795ee996ba38f05b5e458"),
     ("minecraft", "1.21.1+neoforge-21.1.268", "neoforge-21.1.268-client.jar",
      "374997701b28d3c9374d5dd5fa8bdd96e4143a6786ccba660246b4451a0be23d"),
+    ("super_resolution", "0.9.3-alpha.2+opengl", "super_resolution-0.9.3-alpha.2+opengl.jar",
+     "8560dc3b065aa4e46a4ae61bf7004b0ea87b1f95311be62446b8e421e43e0756"),
 ]
 
 _settings = None
@@ -77,7 +83,7 @@ def fail(message):
 
 
 def settings():
-    """The entries of build.local.json. A path in it is absolute or relative to this folder."""
+    """The entries of the local settings file. A path in it is absolute or relative to this folder."""
     global _settings
     if _settings is None:
         if not SETTINGS_FILE.is_file():
@@ -113,7 +119,9 @@ def tool(name):
 
 
 def run(command, **kwargs):
-    result = subprocess.run(command, text=True, capture_output=True, encoding="utf-8", errors="replace", **kwargs)
+    flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
+    result = subprocess.run(command, text=True, capture_output=True, encoding="utf-8", errors="replace",
+                            timeout=1800, creationflags=flags, **kwargs)
     return result.returncode, (result.stdout + result.stderr).strip()
 
 
@@ -188,7 +196,7 @@ def game_libraries():
 
 
 def classpath():
-    return [merged_jar(), iris_jar(), ar_jar(), mixinextras_jar()] + game_libraries()
+    return [STUB_CLASSES, merged_jar(), iris_jar(), ar_jar(), mixinextras_jar()] + game_libraries()
 
 
 def javac(sources, out_dir, jars, lint="-Xlint:all"):
@@ -215,6 +223,8 @@ def compile_sources():
     sources = sorted(SRC.rglob("*.java"))
     if not sources:
         fail(f"no sources under {SRC}")
+    # Compile against the JDK alone. javac creates an empty destination before use.
+    javac([STUB_SOURCE], STUB_CLASSES, [STUB_CLASSES])
     # -classfile: annotation classes of libraries that are not on the class path are of no interest here.
     warnings = javac(sources, CLASSES, classpath(), "-Xlint:all,-classfile,-processing")
     classes = sorted(CLASSES.rglob("*.class"))
@@ -231,7 +241,7 @@ def library(prefix):
 
 def write_hooks():
     """Writes META-INF/hooks/<mod id>.json (into out/generated, packaged with the classes) and out/HOOKS.md."""
-    asm = [library("asm-9"), library("asm-tree-9")]
+    asm = [library("asm-9"), library("asm-tree-9"), library("asm-analysis-9")]
     tool_classes = OUT / "tools-hooks"
     javac([HOOKS_TOOL], tool_classes, asm + [CLASSES])
     if GENERATED.exists():
@@ -287,7 +297,7 @@ def list_jar():
 
 def main():
     OUT.mkdir(exist_ok=True)
-    code, version = run([tool("javac"), "-version"])
+    code, version = run([tool("javac"), "-J-Xmx2g", "-version"])
     print(version)
     check_shaders()
     compile_sources()

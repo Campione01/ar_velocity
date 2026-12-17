@@ -19,6 +19,7 @@
 
 package arvelocity.mixin.acceleratedrendering;
 
+import arvelocity.Coverage;
 import arvelocity.VelocityPrograms;
 import com.github.argon4w.acceleratedrendering.core.buffers.accelerated.AcceleratedRingBuffers;
 import com.github.argon4w.acceleratedrendering.core.programs.dispatchers.meshes.MeshUploadingProgramDispatcher;
@@ -38,6 +39,9 @@ public class MeshUploadingProgramDispatcherVelocityMixin {
             at = @At(value = "INVOKE", target = "Lcom/github/argon4w/acceleratedrendering/core/programs/overrides/ProgramOverride;uploading()Lcom/github/argon4w/acceleratedrendering/core/programs/overrides/IUploadingOverride;"))
     private IUploadingOverride arvelocity$useVelocityProgram(ProgramOverride override, Operation<IUploadingOverride> original,
                                                              @Local(argsOnly = true) AcceleratedRingBuffers.Buffers ringBuffer) {
-        return VelocityPrograms.uploading(ringBuffer, override, original.call(override));
+        IUploadingOverride uploading = original.call(override);
+        IUploadingOverride selected = VelocityPrograms.uploading(ringBuffer, override, uploading);
+        if (Coverage.arEnabled()) Coverage.uploadProgram(override, selected != uploading);
+        return selected;
     }
 }

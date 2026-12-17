@@ -1,0 +1,76 @@
+#version 430 core
+
+layout(local_size_x = 64) in;
+
+// Count, history base, input stride (words), previous history count.
+layout(location = 0) uniform uvec4 batch;
+layout(location = 1) uniform mat4 view;
+layout(location = 2) uniform vec4 motion; // Real camera displacement and maximum squared jump.
+layout(location = 3) uniform vec3 origin; // TF camera relative to the current camera (frozen outputs).
+layout(location = 4) uniform int coverage;
+
+layout(std430, binding = 0) readonly buffer Positions { float position[]; };
+layout(std430, binding = 1) buffer Pairs { int previousIndex[]; };
+layout(std430, binding = 2) readonly buffer Previous { float previousView[]; };
+layout(std430, binding = 3) writeonly buffer Current { float currentView[]; };
+layout(std430, binding = 4) writeonly buffer Velocities { float velocity[]; };
+
+bool finite3(vec3 v) { return !any(isnan(v)) && !any(isinf(v)); }
+
+void main() {
+    uint particle = gl_GlobalInvocationID.x;
+    if (particle >= batch.x) return;
+    int pair = previousIndex[particle];
+    if (pair == -2 && batch.z == 3u) return; // Preserve unrelated CPU sidecars.
+
+    // Four view positions, camera-relative center, valid bit. Never publish a partial quad.
+    uint history = (batch.y + particle) * 16u;
+    uint old = uint(pair) * 16u;
+    bool matched = pair >= 0 && uint(pair) < batch.w;
+    if (matched) matched = previousView[old + 15u] == 1.0;
+    bool valid = true;
+    vec3 center = vec3(0.0);
+    vec3 now[4], delta[4];
+    for (uint k = 0u; k < 4u; ++k) {
+        uint src = (particle * 4u + k) * batch.z;
+        vec3 raw = vec3(position[src], position[src + 1u], position[src + 2u]);
+        vec4 projected = view * vec4(raw, 1.0);
+        now[k] = projected.xyz;
+        center += raw * 0.25;
+        valid = valid && finite3(raw) && !any(isnan(projected)) && !any(isinf(projected));
+        delta[k] = vec3(0.0);
+        if (matched) {
+            uint p = old + k * 3u;
+            vec3 before = vec3(previousView[p], previousView[p + 1u], previousView[p + 2u]);
+            delta[k] = now[k] - before;
+            valid = valid && finite3(before) && finite3(delta[k]);
+        }
+    }
+    center += origin;
+    valid = valid && finite3(center);
+    if (matched) {
+        vec3 prior = vec3(previousView[old + 12u], previousView[old + 13u], previousView[old + 14u]);
+        valid = valid && finite3(prior);
+        vec3 jump = center - prior + motion.xyz;
+        matched = dot(jump, jump) <= motion.w;
+    }
+    matched = matched && valid;
+    if (coverage != 0 && !matched && (pair >= 0 || !valid)) previousIndex[particle] = -3;
+
+    for (uint k = 0u; k < 4u; ++k) {
+        uint h = history + k * 3u;
+        uint dst = particle * 12u + k * 3u;
+        vec3 cur = valid ? now[k] : vec3(0.0);
+        vec3 v = matched ? delta[k] + vec3(1e-30, 0.0, 0.0) : vec3(0.0);
+        currentView[h] = cur.x;
+        currentView[h + 1u] = cur.y;
+        currentView[h + 2u] = cur.z;
+        velocity[dst] = v.x;
+        velocity[dst + 1u] = v.y;
+        velocity[dst + 2u] = v.z;
+    }
+    currentView[history + 12u] = valid ? center.x : 0.0;
+    currentView[history + 13u] = valid ? center.y : 0.0;
+    currentView[history + 14u] = valid ? center.z : 0.0;
+    currentView[history + 15u] = valid ? 1.0 : 0.0;
+}

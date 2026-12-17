@@ -51,7 +51,11 @@ public class ArVelocityMixinPlugin implements IMixinConfigPlugin {
 
     private String mixinPackage = "";
     private boolean apply;
-    private Set<String> branches = Set.of();
+    static boolean velocityReady;
+    static volatile int cpuMask;
+    static boolean coverageReady;
+    static volatile boolean drawReady, apReady;
+    private DrawRoutes routes = new DrawRoutes(Set.of());
 
     @Override
     public void onLoad(String mixinPackage) {
@@ -65,36 +69,47 @@ public class ArVelocityMixinPlugin implements IMixinConfigPlugin {
                     disabled, acceleratedRendering, iris);
             return;
         }
-        VelocityLinkage.Result result;
-        try {
-            IClassBytecodeProvider provider = MixinService.getService().getBytecodeProvider();
-            // Several hooks are in one class: each class is read once.
-            Map<String, Optional<ClassNode>> read = new HashMap<>();
-            result = VelocityLinkage.check(name -> {
-                Optional<ClassNode> node = read.get(name);
-                if (node == null) {
-                    try {
-                        node = Optional.of(provider.getClassNode(name));
-                    } catch (ClassNotFoundException e) {
-                        node = Optional.empty();
-                    }
-                    read.put(name, node);
+        // Run the provider inside the individual hook checks, including resolution of the service.
+        Map<String, Optional<ClassNode>> read = new HashMap<>();
+        VelocityLinkage.Result result = VelocityLinkage.check(name -> {
+            Optional<ClassNode> node = read.get(name);
+            if (node == null) {
+                try {
+                    IClassBytecodeProvider provider = MixinService.getService().getBytecodeProvider();
+                    node = Optional.ofNullable(provider.getClassNode(name));
+                } catch (ClassNotFoundException e) {
+                    node = Optional.empty();
                 }
-                return node.orElse(null);
-            }, ArVelocityMixinPlugin::resource);
-        } catch (Throwable t) {
-            // Unchecked hooks could be missing, and a missing anchor would stop the game: only the binding of the
-            // attribute, which touches nothing of Iris and Accelerated Rendering, is applied.
-            LOGGER.warn("ar_velocity: the hooks in Iris, Accelerated Rendering and the game could not be checked before use, so only the binding of "
-                    + "at_velocity is applied: {}", t.toString());
-            branches = Set.of(VelocityLinkage.ATTRIBUTE);
-            return;
-        }
+                read.put(name, node);
+            }
+            return node.orElse(null);
+        }, ArVelocityMixinPlugin::resource, ArVelocityMixinPlugin::particleOverride);
         for (String warning : result.warnings()) {
             LOGGER.warn(warning);
         }
-        branches = result.applied();
+        routes = new DrawRoutes(result.applied());
+        refresh();
         LOGGER.info(result.summary());
+    }
+
+    private void refresh() {
+        // The SR macro can be requested before the first AR class is defined.
+        velocityReady = routes.accepts(VelocityLinkage.VELOCITY);
+        coverageReady = routes.accepts(VelocityLinkage.COVERAGE) && Boolean.getBoolean("arvelocity.coverage");
+        drawReady = routes.live(VelocityLinkage.VELOCITY);
+        apReady = routes.accepts(VelocityLinkage.AP_GPU);
+        cpuMask = routes.cpuMask();
+    }
+
+    private static String particleOverride() throws Exception {
+        if (!isLoaded("asyncparticles")) return null;
+        byte[] bytes = resource("asyncparticles", ParticleSite.AP + ".class");
+        if (bytes != null) {
+            ClassNode node = new ClassNode();
+            new org.objectweb.asm.ClassReader(bytes).accept(node, org.objectweb.asm.ClassReader.SKIP_DEBUG);
+            if (ParticleSite.present(node)) return null;
+        }
+        return "missing unique Particle.render";
     }
 
     private static boolean isLoaded(String modId) {
@@ -120,7 +135,8 @@ public class ArVelocityMixinPlugin implements IMixinConfigPlugin {
         }
         String mixin = mixinClassName.startsWith(mixinPackage) ? mixinClassName.substring(mixinPackage.length()) : mixinClassName;
         String branch = VelocityLinkage.branchOf(mixin);
-        return branch != null && branches.contains(branch);
+        return branch != null && routes.accepts(branch)
+                && (!VelocityLinkage.COVERAGE.equals(branch) || coverageReady);
     }
 
     @Override
@@ -138,5 +154,40 @@ public class ArVelocityMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public void postApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
+        String branch;
+        boolean draw = true;
+        if (mixinClassName.endsWith(".CpuVertexBufferMixin")) branch = VelocityLinkage.CPU_UPLOAD;
+        else if (mixinClassName.endsWith(".CpuPartMixin")) branch = VelocityLinkage.CPU_PARTS;
+        else if (mixinClassName.endsWith(".ArDrawMixin")) branch = VelocityLinkage.VELOCITY;
+        else if (mixinClassName.endsWith(".CpuParticleMixin")) {
+            branch = VelocityLinkage.CPU_PARTICLE;
+            draw = false;
+        } else if (mixinClassName.endsWith(".CpuStormMixin")) {
+            branch = VelocityLinkage.CPU_STORM;
+            draw = false;
+        } else if (mixinClassName.endsWith(".CpuBuilderMixin")) {
+            branch = VelocityLinkage.CPU_ENTITY;
+            draw = false;
+        } else return;
+        if (!routes.accepts(branch)) return;
+        try {
+            if (draw) {
+                if (branch.equals(VelocityLinkage.CPU_UPLOAD) && !VertexSites.upload(targetClass)) {
+                    routes.reject(branch, targetClassName, "missing final upload", LOGGER::warn);
+                    return;
+                }
+                if (routes.install(targetClass, branch, LOGGER::warn) && routes.confirm(targetClass, branch, LOGGER::warn))
+                    LOGGER.info("ar_velocity: verified draw scope {} in {}", branch, targetClassName);
+            } else if (branch.equals(VelocityLinkage.CPU_PARTICLE) || branch.equals(VelocityLinkage.CPU_STORM)) {
+                if (routes.installParticles(targetClass, branch, LOGGER::warn))
+                    LOGGER.info("ar_velocity: installed {} in {} (postApply)", branch, targetClassName);
+            } else if (!VertexSites.writes(targetClass)) {
+                routes.reject(branch, targetClassName, "missing final instruction", LOGGER::warn);
+            }
+        } catch (RuntimeException | LinkageError e) {
+            routes.reject(branch, targetClassName, e.getClass().getSimpleName(), LOGGER::warn);
+        } finally {
+            refresh();
+        }
     }
 }

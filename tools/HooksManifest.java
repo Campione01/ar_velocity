@@ -30,7 +30,9 @@ public final class HooksManifest {
             String[] parts = args[i].split("\\|", -1);
             hosts.computeIfAbsent(parts[0], host -> new ArrayList<>()).add(new Verified(parts[1], parts[2], parts[3], parts[4]));
         }
-        for (Hook hook : VelocityLinkage.hooks()) {
+        // @Pseudo has no required build-time jar. Never claim verification of an absent host.
+        hosts.putIfAbsent("particlestorm", List.of());
+        for (Hook hook : VelocityLinkage.manifestHooks()) {
             if (!hosts.containsKey(hook.host())) {
                 throw new IllegalStateException("no verified record for host " + hook.host());
             }
@@ -49,7 +51,7 @@ public final class HooksManifest {
             }
             json.append(String.join(",", records)).append("\n      ],\n      \"hooks\": [");
             List<String> hooks = new ArrayList<>();
-            for (Hook hook : VelocityLinkage.hooks()) {
+            for (Hook hook : VelocityLinkage.manifestHooks()) {
                 if (hook.host().equals(host.getKey())) {
                     hooks.add(hook(hook));
                 }
@@ -91,22 +93,25 @@ public final class HooksManifest {
     private static String markdown(String version, Map<String, List<Verified>> hosts) {
         StringBuilder md = new StringBuilder();
         md.append("# Hooks of ar_velocity ").append(version).append("\n\n");
-        md.append("Generated at build time from the hook table the mod checks at startup (META-INF/hooks/ar_velocity.json in the jar). At startup a branch\n"
-                + "is applied when every hook below it, and the branch it needs, is there; otherwise it backs off and the log has one line per missing hook:\n"
-                + "`[ar_velocity] hook unavailable: <branch> -> <hook> (<what is missing>)`. The verified builds are records, not a requirement.\n\n");
+        md.append("Generated at build time from the hook table the mod checks at startup (META-INF/hooks/ar_velocity.json in the jar).\n"
+                + "A branch runs when all its hooks are present and its prerequisite is active. A missing hook disables only its branch\n"
+                + "and the branches that depend on it. The log names each missing hook once in this format\n"
+                + "`[ar_velocity] hook unavailable: <branch> -> <hook> (<what is missing>)`. The verified builds are for reference.\n\n");
         md.append("## Branches\n\n| branch | needs | mixins |\n|---|---|---|\n");
         for (VelocityLinkage.Branch branch : VelocityLinkage.branches()) {
-            md.append("| ").append(branch.name()).append(" | ").append(branch.requires() == null ? "-" : branch.requires()).append(" | ")
-                    .append(String.join(", ", branch.mixins())).append(" |\n");
+            md.append("| ").append(branch.name()).append(" | ").append(branch.requires() == null ? "-" : branch.requires() + (branch.name().equals(VelocityLinkage.CPU_ENTITY) ? ", entity-readers" : branch.name().equals(VelocityLinkage.PARTICLE_LAYOUT) ? ", particle-readers" : "")).append(" | ")
+                    .append(branch.mixins().isEmpty() ? "API checks only" : String.join(", ", branch.mixins())).append(" |\n");
         }
+        md.append("| macro | ").append(VelocityLinkage.VELOCITY).append(" | irisapi listener (no mixin) |\n");
         for (Map.Entry<String, List<Verified>> host : hosts.entrySet()) {
             md.append("\n## Host `").append(host.getKey()).append("`\n\nVerified with:\n\n");
+            if (host.getValue().isEmpty()) md.append("Optional. Checked at postApply if the host is present.\n");
             for (Verified verified : host.getValue()) {
                 md.append("- ").append(verified.version()).append(verified.jar().isEmpty() ? "" : " (`" + verified.jar() + "`, sha256 " + verified.sha256() + ")")
                         .append(", ").append(verified.date()).append("\n");
             }
             md.append("\n| branch | kind | hook | anchors | members |\n|---|---|---|---|---|\n");
-            for (Hook hook : VelocityLinkage.hooks()) {
+            for (Hook hook : VelocityLinkage.manifestHooks()) {
                 if (!hook.host().equals(host.getKey())) {
                     continue;
                 }

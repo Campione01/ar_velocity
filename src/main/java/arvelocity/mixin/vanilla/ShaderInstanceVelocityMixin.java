@@ -53,7 +53,7 @@ public abstract class ShaderInstanceVelocityMixin {
     // use it, links without it. The program itself is asked, once it is linked.
     @Inject(method = "<init>(Lnet/minecraft/server/packs/resources/ResourceProvider;Lnet/minecraft/resources/ResourceLocation;Lcom/mojang/blaze3d/vertex/VertexFormat;)V", at = @At("RETURN"))
     private void arvelocity$countReader(ResourceProvider resourceProvider, ResourceLocation shaderLocation, VertexFormat vertexFormat, CallbackInfo ci) {
-        this.arvelocity$reader = VelocityAttribute.linked(this, this.programId, shaderLocation);
+        if (VelocityAttribute.isFree(vertexFormat)) this.arvelocity$reader = VelocityAttribute.linked(this, this.programId, shaderLocation);
     }
 
     // Iris deletes the programs of a shader pack through this method too, when the pack is switched or reloaded.

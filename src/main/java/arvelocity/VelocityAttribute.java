@@ -77,13 +77,30 @@ public final class VelocityAttribute {
         if (Uniform.glGetAttribLocation(program, VelocitySidecar.ATTRIBUTE_NAME) != VelocitySidecar.ATTRIBUTE) {
             return null;
         }
-        return count(shader, name);
+        // Query once at link. A user-defined integer or double input at this
+        // location does not grant us permission to borrow the float constant.
+        int count = GlStateManager.glGetProgrami(program, GL20C.GL_ACTIVE_ATTRIBUTES);
+        try (var stack = org.lwjgl.system.MemoryStack.stackPush()) {
+            var size = stack.mallocInt(1);
+            var type = stack.mallocInt(1);
+            for (int i = 0; i < count; ++i) {
+                String attribute = GL20C.glGetActiveAttrib(program, i, 64, size, type);
+                if (VelocitySidecar.ATTRIBUTE_NAME.equals(attribute) && type.get(0) == GL20C.GL_FLOAT_VEC3 && size.get(0) == 1)
+                    return count(shader, name, program);
+            }
+        }
+        return null;
     }
 
     /** Counts the object as a program that reads velocities; what is returned takes it out of the count again. */
     public static Object count(Object shader, Object name) {
+        return count(shader, name, 0);
+    }
+
+    private static Object count(Object shader, Object name, int program) {
         Reference<?> reader = new WeakReference<>(shader, DROPPED);
         COUNTED.add(reader);
+        CpuReaders.linked(shader, program);
         if (readers++ == 0) {
             ArVelocity.LOGGER.info("ar_velocity: a program that reads {} from attribute {} is in use (first: {})", VelocitySidecar.ATTRIBUTE_NAME, VelocitySidecar.ATTRIBUTE, name);
         }
@@ -93,8 +110,10 @@ public final class VelocityAttribute {
     /** To be called for what {@link #linked} has returned, when the program is deleted. */
     public static void closed(Object reader) {
         if (reader instanceof Reference<?> counted && COUNTED.remove(counted)) {
+            CpuReaders.closed(counted.get());
             counted.clear();
             gone();
+            CpuMotion.unlink();
         }
         forgetAbandoned();
     }

@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.11
+
+- CPU particles can get motion vectors again when another mod moves the call that draws each particle into a helper method or wraps the buffer it draws into. The mod follows the call and keeps the time the other mod chose for the particle.
+- Particles that ParticleStorm draws on the CPU in its own loop can get motion vectors too, when they use the game's particle vertex format and a particle shader that reads `at_velocity`. This does not cover particles drawn separately with a custom vertex format and shader.
+- For eligible hooks the startup check now says `awaiting postApply: cpu-particle` and `optional postApply: cpu-storm`. The lines `ar_velocity: installed cpu-particle in net.minecraft.client.particle.ParticleEngine (postApply)` and `ar_velocity: installed cpu-storm in org.mesdag.particlestorm.particle.MolangParticleManager (postApply)` each confirm that the hook was installed. For the number of CPU particle vertices paired with the previous frame, see `particles[v=` in the coverage log.
+- When Iris asks for the macros several times while loading a shader pack, the mod still supplies the macro each time it is needed. It logs `ar_velocity: registered SR_IRIS_EXT_VELOCITY=1` only once per load.
+
+## 0.1.10
+
+- Motion vectors are now available for particle quads that AsyncParticles draws on the GPU with OpenGL, including those of ParticleStorm. This needs `pack.asynccompat.api.MotionVectors` v1, provided by another mod. The mod looks for it only when a particle shader in the current Iris pipeline reads `at_velocity`.
+- A particle drawn as a single quad can keep its motion vectors when it switches between CPU and GPU drawing in either direction. Both frames must have the same nonzero particle ID, layer and order of the four corners. A particle that jumps too far gets zero for that frame and can be followed again from its new position.
+- The log says `ar_velocity: subscribed to MotionVectors API v1` on subscription. The first color draw accepted for each kind of particle is logged separately as `ar_velocity: first accepted AP ordinary color draw (<count> particles)` or `ar_velocity: first accepted AP Storm color draw (<count> particles)`. Drawing the same particles again for depth alone does not count twice.
+- If the API is missing or the subscription fails, one warning starts with `[ar_velocity] hook unavailable: ap-gpu ->`. CPU motion vectors and those of Accelerated Rendering still work.
+
+## 0.1.9
+
+- Entities, block entities and particles whose vertices the game builds on the CPU can now get motion vectors in the player's view. The shader that draws them must read `at_velocity` as a `vec3` at vertex attribute 9. A shader left over from another Iris pipeline no longer turns motion vectors on.
+- The mod tells model parts apart and keeps track of which hand holds an item. If identical faces trade places and the pairing is no longer clear, that group gets zero for the frame. Fishing bobbers, experience orbs and dragon fireballs keep their motion vectors as they turn to face the camera.
+- The mod follows the four corners of a particle as it spins, changes size or changes its sprite. A new particle gets zero even if it takes another particle's place in the batch.
+- The new JVM argument `-Darvelocity.coverage=true` logs a line beginning with `ar_velocity: coverage frames=` at most once every ten seconds. The figures under `cpu[v=`, `particles[v=` and `ar[v=` give paired and total vertices submitted for drawing, before clipping. They do not measure how much of the screen was covered.
+
+## 0.1.8
+
+- With Super Resolution's Iris extension switched off at startup, the mod now registers `SR_IRIS_EXT_VELOCITY=1` through `irisapi` when both the attribute and velocity hooks are available. With the extension switched on, Super Resolution supplies the macro itself. This mod never defines `SR_IRIS_EXT_ENABLED`.
+- Super Resolution is optional. If it or a hook needed to register the macro is missing, the mod logs one warning beginning with `[ar_velocity] hook unavailable: macro ->`. The other parts of the mod keep working.
+
 ## 0.1.7
 
 - The check of the Accelerated Rendering version is gone. At startup the mod checks instead every place it hooks into in Iris, Accelerated Rendering and the game (the classes, methods and fields it uses and the instructions its mixins attach to) and, by their SHA-256, the two shader sources of Accelerated Rendering its own compute shaders are made from. The list is in the jar, `META-INF/hooks/ar_velocity.json`.

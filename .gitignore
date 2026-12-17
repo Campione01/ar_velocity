@@ -3,6 +3,7 @@
 /work/
 
 # Local build settings (see build.example.json)
+/build.json
 /build.local.json
 
 # Python
